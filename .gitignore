@@ -1,0 +1,62 @@
+# Environment & secrets (NEVER commit real secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+secrets/
+
+# Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Databases & runtime artifacts
+*.db
+*.sqlite
+*.sqlite3
+*.log
+logs/
+exports/*.pdf
+reports_output/*.pdf
+
+# Android / Gradle / IntelliJ
+android-app/.gradle/
+android-app/build/
+android-app/*/build/
+android-app/local.properties
+*.iml
+.idea/
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+
+# Windows desktop packaging
+windows-app/dist/
+windows-app/build/
+*.spec
+
+# OS / Editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
