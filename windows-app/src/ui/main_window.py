@@ -1,8 +1,8 @@
-"""Main desktop window coordinating Cyber-Obsidian chrome, sidebar, and all 16 screens."""
+"""Main desktop window coordinating Cyber-Obsidian chrome, auth auto-lock, and all 16 screens."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from core.navigation import SCREEN_MAP, SCREEN_REGISTRY, ScreenId
 from core.theme import ThemeMode, build_stylesheet
+from security.auth_manager import AuthManager
 from ui.components.widgets import ToastBanner
 from ui.screens.core_screens import (
     AiAnalysisScreen,
@@ -44,14 +45,19 @@ from ui.screens.system_screens import (
 
 
 class MainWindow(QMainWindow):
-    """Primary PySide6 window housing all 16 WiFi Sentinel AI screens."""
+    """Primary PySide6 window housing all 16 WiFi Sentinel AI screens and auto-lock."""
 
-    def __init__(self, start_screen: ScreenId = ScreenId.SPLASH) -> None:
+    def __init__(
+        self,
+        start_screen: ScreenId = ScreenId.SPLASH,
+        auth_manager: AuthManager | None = None,
+    ) -> None:
         super().__init__()
         self.setWindowTitle("WiFi Sentinel AI — Cybersecurity Platform")
         self.resize(1240, 800)
         self.setMinimumSize(960, 640)
 
+        self.auth_manager = auth_manager or AuthManager()
         self._theme_mode: ThemeMode = "dark"
         self._nav_buttons: dict[ScreenId, QPushButton] = {}
         self._screens: dict[ScreenId, QWidget] = {}
@@ -88,6 +94,25 @@ class MainWindow(QMainWindow):
         self._register_screens()
         self.apply_theme("dark")
         self.navigate_to(start_screen)
+
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setInterval(5000)
+        self._idle_timer.timeout.connect(self.enforce_session_timeout)
+        self._idle_timer.start()
+        self.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
+            self.auth_manager.record_activity()
+        return super().eventFilter(watched, event)
+
+    def enforce_session_timeout(self, now=None) -> bool:
+        """Lock active session if idle timeout has elapsed."""
+        if self.auth_manager.check_idle_timeout(now=now):
+            self.show_toast("Session locked automatically due to inactivity.")
+            self.navigate_to(ScreenId.LOGIN)
+            return True
+        return False
 
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
@@ -139,7 +164,7 @@ class MainWindow(QMainWindow):
 
         lock_btn = QPushButton("Lock Session")
         lock_btn.setObjectName("SecondaryButton")
-        lock_btn.clicked.connect(lambda: self.navigate_to(ScreenId.LOGIN))
+        lock_btn.clicked.connect(self.secure_logout)
         layout.addWidget(lock_btn)
 
         return bar
@@ -150,7 +175,7 @@ class MainWindow(QMainWindow):
         footer.setFixedHeight(34)
         layout = QHBoxLayout(footer)
         layout.setContentsMargins(20, 4, 20, 4)
-        lbl = QLabel("Ethical Defensive Mode • Local AES-256-GCM Vault Boundary Active")
+        lbl = QLabel("Ethical Defensive Mode • Argon2id Auth & Local AES-256-GCM Vault Boundary Active")
         lbl.setObjectName("MutedText")
         layout.addWidget(lbl)
         layout.addStretch(1)
@@ -160,12 +185,19 @@ class MainWindow(QMainWindow):
         return footer
 
     def _register_screens(self) -> None:
-        self.profile_screen = UserProfileScreen(self.navigate_to, self.show_toast)
+        self.profile_screen = UserProfileScreen(
+            self.navigate_to, self.show_toast, self.auth_manager, self.secure_logout
+        )
+        self.activity_screen = ActivityHistoryScreen(self.navigate_to, self.show_toast, self.auth_manager)
         screens: dict[ScreenId, QWidget] = {
             ScreenId.SPLASH: SplashScreen(self.navigate_to, self.show_toast),
             ScreenId.WELCOME: WelcomeScreen(self.navigate_to, self.show_toast),
-            ScreenId.LOGIN: LoginScreen(self.navigate_to, self.show_toast, self._on_authenticated),
-            ScreenId.BIOMETRIC_AUTH: BiometricAuthScreen(self.navigate_to, self.show_toast, self._on_authenticated),
+            ScreenId.LOGIN: LoginScreen(
+                self.navigate_to, self.show_toast, self.auth_manager, self._on_authenticated
+            ),
+            ScreenId.BIOMETRIC_AUTH: BiometricAuthScreen(
+                self.navigate_to, self.show_toast, self.auth_manager, self._on_authenticated
+            ),
             ScreenId.DASHBOARD: DashboardScreen(self.navigate_to, self.show_toast),
             ScreenId.WIFI_DISCOVERY: WifiDiscoveryScreen(self.navigate_to, self.show_toast),
             ScreenId.NETWORK_DETAILS: NetworkDetailsScreen(self.navigate_to, self.show_toast),
@@ -174,9 +206,11 @@ class MainWindow(QMainWindow):
             ScreenId.PASSWORD_VAULT: PasswordVaultScreen(self.navigate_to, self.show_toast),
             ScreenId.EDUCATION_LAB: EducationLabScreen(self.navigate_to, self.show_toast),
             ScreenId.SECURITY_REPORTS: SecurityReportsScreen(self.navigate_to, self.show_toast),
-            ScreenId.ACTIVITY_HISTORY: ActivityHistoryScreen(self.navigate_to, self.show_toast),
+            ScreenId.ACTIVITY_HISTORY: self.activity_screen,
             ScreenId.USER_PROFILE: self.profile_screen,
-            ScreenId.SETTINGS: SettingsScreen(self.navigate_to, self.show_toast, self.apply_theme),
+            ScreenId.SETTINGS: SettingsScreen(
+                self.navigate_to, self.show_toast, self.auth_manager, self.apply_theme
+            ),
             ScreenId.ABOUT_PROJECT: AboutProjectScreen(self.navigate_to, self.show_toast),
         }
         for sid, widget in screens.items():
@@ -185,13 +219,24 @@ class MainWindow(QMainWindow):
 
     def _on_authenticated(self, username: str) -> None:
         self.profile_screen.set_username(username)
+        self.activity_screen.refresh_events()
+
+    def secure_logout(self) -> None:
+        self.auth_manager.logout("SECURE_LOGOUT")
+        self.profile_screen.set_username("Not signed in")
+        self.activity_screen.refresh_events()
+        self.show_toast("Session securely locked.")
+        self.navigate_to(ScreenId.LOGIN)
 
     def show_toast(self, message: str) -> None:
         self.toast.show_message(message)
 
     def navigate_to(self, screen_id: ScreenId) -> None:
+        self.auth_manager.record_activity()
         self._current_screen = screen_id
         widget = self._screens[screen_id]
+        if screen_id == ScreenId.ACTIVITY_HISTORY:
+            self.activity_screen.refresh_events()
         self.stack.setCurrentWidget(widget)
 
         spec = SCREEN_MAP[screen_id]
