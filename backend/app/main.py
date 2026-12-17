@@ -10,7 +10,11 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.database import init_db
+from app.routes.analysis import router as analysis_router
 from app.routes.auth import router as auth_router
+from app.routes.profile import router as profile_router
+from app.routes.reports import router as reports_router
+from app.routes.scans import router as scans_router
 
 
 @asynccontextmanager
@@ -61,6 +65,10 @@ def create_app(init_database: bool = True) -> FastAPI:
         return {"status": "ok", "service": settings.app_name, "version": settings.app_version}
 
     app.include_router(auth_router)
+    app.include_router(profile_router)
+    app.include_router(analysis_router)
+    app.include_router(scans_router)
+    app.include_router(reports_router)
     return app
 
 
