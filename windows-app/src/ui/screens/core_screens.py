@@ -2,27 +2,51 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
+from typing import Callable
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
 
 from core.navigation import ScreenId
 from ui.components.widgets import (
+    ErrorStateWidget,
     RiskBadge,
     SecurityScoreGauge,
     SentinelCard,
     StatTile,
 )
 from ui.screens.base_screen import BaseScreen
+from wifi.models import DiscoveredNetwork, ScanResultBundle
+from wifi.scanner import WindowsWifiScanner, filter_and_sort_networks
 
 
 class DashboardScreen(BaseScreen):
     """Screen 5: Main cybersecurity overview dashboard."""
 
-    def __init__(self, navigate, notify, parent=None) -> None:
+    def __init__(
+        self,
+        navigate,
+        notify,
+        on_scan_requested: Callable[[], None] | None = None,
+        parent=None,
+    ) -> None:
         super().__init__(ScreenId.DASHBOARD, navigate, notify, parent)
+        self._on_scan_requested = on_scan_requested
 
         scan_btn = QPushButton("Scan Nearby Wi-Fi")
         scan_btn.setObjectName("PrimaryButton")
-        scan_btn.clicked.connect(lambda: self.navigate(ScreenId.WIFI_DISCOVERY))
+        scan_btn.clicked.connect(self._trigger_scan)
         report_btn = QPushButton("Generate PDF Report")
         report_btn.setObjectName("SecondaryButton")
         report_btn.clicked.connect(lambda: self.navigate(ScreenId.SECURITY_REPORTS))
@@ -31,24 +55,30 @@ class DashboardScreen(BaseScreen):
 
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(14)
-        kpi_row.addWidget(StatTile("Networks Discovered", "0", "Run native scan in Phase 4", "#06B6D4"))
-        kpi_row.addWidget(StatTile("Secure (WPA2/WPA3)", "0", "Compliant encrypted APs", "#10B981"))
-        kpi_row.addWidget(StatTile("Open Networks", "0", "Unencrypted traffic risk", "#F59E0B"))
-        kpi_row.addWidget(StatTile("High / Critical Risk", "0", "Weak or legacy configs", "#EF4444"))
+        self.tile_total = StatTile("Networks Discovered", "0", "Click Scan to inspect nearby APs", "#06B6D4")
+        self.tile_secure = StatTile("Secure (WPA2/WPA3)", "0", "Encrypted modern protocols", "#10B981")
+        self.tile_open = StatTile("Open Networks", "0", "Unencrypted traffic exposure", "#F59E0B")
+        self.tile_high = StatTile("High / Critical Risk", "0", "WEP, WPA1, TKIP, or Open", "#EF4444")
+        kpi_row.addWidget(self.tile_total)
+        kpi_row.addWidget(self.tile_secure)
+        kpi_row.addWidget(self.tile_open)
+        kpi_row.addWidget(self.tile_high)
         self.body_layout.addLayout(kpi_row)
 
         mid_row = QHBoxLayout()
         mid_row.setSpacing(16)
 
-        posture_card = SentinelCard("Overall Security Posture", "Live score synthesized from observed protocol telemetry.")
+        posture_card = SentinelCard("Overall Security Posture", "Synthesized from observed protocol telemetry.")
         posture_inner = QHBoxLayout()
-        posture_inner.addWidget(SecurityScoreGauge(84, "POSTURE"))
+        self.gauge = SecurityScoreGauge(84, "POSTURE")
+        posture_inner.addWidget(self.gauge)
         posture_notes = QVBoxLayout()
-        posture_notes.addWidget(RiskBadge("Low"))
-        lbl = QLabel("Connection Status: Authorized adapter ready.\nLatest Scan: Pending Phase 4 live scan.")
-        lbl.setObjectName("MutedText")
-        lbl.setWordWrap(True)
-        posture_notes.addWidget(lbl)
+        self.posture_badge = RiskBadge("Low")
+        posture_notes.addWidget(self.posture_badge)
+        self.posture_summary = QLabel("Connection Status: Ready\nLatest Scan: Not run yet")
+        self.posture_summary.setObjectName("MutedText")
+        self.posture_summary.setWordWrap(True)
+        posture_notes.addWidget(self.posture_summary)
         analyze_btn = QPushButton("Open AI Security Analysis")
         analyze_btn.setObjectName("PrimaryButton")
         analyze_btn.clicked.connect(lambda: self.navigate(ScreenId.AI_ANALYSIS))
@@ -57,13 +87,13 @@ class DashboardScreen(BaseScreen):
         posture_card.card_layout.addLayout(posture_inner)
 
         rec_card = SentinelCard("AI Security Recommendations", "Top defensive actions prioritized by risk reduction.")
-        rec_lbl = QLabel(
-            "• Prefer WPA3-SAE (or WPA2-AES with strong 14+ char passphrases).\n"
-            "• Avoid transmitting sensitive sessions over Open networks without VPN.\n"
+        self.rec_label = QLabel(
+            "• Prefer WPA3-SAE (or WPA2-CCMP with strong 14+ char passphrases).\n"
+            "• Avoid transmitting sensitive sessions over Open networks.\n"
             "• Store authorized credentials only in the AES-256-GCM local vault."
         )
-        rec_lbl.setWordWrap(True)
-        rec_card.card_layout.addWidget(rec_lbl)
+        self.rec_label.setWordWrap(True)
+        rec_card.card_layout.addWidget(self.rec_label)
         lab_btn = QPushButton("Practice in Education Lab")
         lab_btn.setObjectName("SecondaryButton")
         lab_btn.clicked.connect(lambda: self.navigate(ScreenId.EDUCATION_LAB))
@@ -74,40 +104,175 @@ class DashboardScreen(BaseScreen):
         self.body_layout.addLayout(mid_row)
         self.finish_layout()
 
+    def _trigger_scan(self) -> None:
+        if self._on_scan_requested:
+            self._on_scan_requested()
+        self.navigate(ScreenId.WIFI_DISCOVERY)
+
+    def update_from_scan(self, bundle: ScanResultBundle) -> None:
+        total = len(bundle.networks)
+        secure = sum(1 for n in bundle.networks if n.security_protocol in ("WPA3", "WPA2") and "TKIP" not in n.cipher.upper())
+        open_cnt = sum(1 for n in bundle.networks if n.security_protocol == "Open")
+        high_cnt = sum(1 for n in bundle.networks if n.risk_hint in ("High", "Critical"))
+
+        self.tile_total.value_label.setText(str(total))
+        self.tile_secure.value_label.setText(str(secure))
+        self.tile_open.value_label.setText(str(open_cnt))
+        self.tile_high.value_label.setText(str(high_cnt))
+
+        conn = bundle.connected_ssid or "Disconnected"
+        self.posture_summary.setText(f"Connected SSID: {conn}\nLatest Scan: {bundle.timestamp}")
+        if total > 0:
+            score = max(15, min(98, int((secure / total) * 95) - (open_cnt * 10)))
+            self.gauge.set_score(score)
+            self.posture_badge.set_level("Low" if score >= 80 else ("Medium" if score >= 55 else "High"))
+
 
 class WifiDiscoveryScreen(BaseScreen):
     """Screen 6: Native OS-compliant Wi-Fi discovery."""
 
-    def __init__(self, navigate, notify, parent=None) -> None:
+    def __init__(
+        self,
+        navigate,
+        notify,
+        scanner: WindowsWifiScanner | None = None,
+        on_network_selected: Callable[[DiscoveredNetwork], None] | None = None,
+        on_scan_completed: Callable[[ScanResultBundle], None] | None = None,
+        parent=None,
+    ) -> None:
         super().__init__(ScreenId.WIFI_DISCOVERY, navigate, notify, parent)
+        self.scanner = scanner or WindowsWifiScanner()
+        self._on_network_selected = on_network_selected
+        self._on_scan_completed = on_scan_completed
+        self._all_networks: list[DiscoveredNetwork] = []
+        self._visible_networks: list[DiscoveredNetwork] = []
+        self._sort_desc = True
 
         refresh_btn = QPushButton("Refresh Scan")
         refresh_btn.setObjectName("PrimaryButton")
-        refresh_btn.clicked.connect(lambda: self.notify("Native Windows WLAN scanner connects in Phase 4."))
+        refresh_btn.clicked.connect(self.run_scan)
         self.header_actions.addWidget(refresh_btn)
 
-        filter_card = SentinelCard("Search & Protocol Filter")
+        self.error_banner = ErrorStateWidget("Wi-Fi Scan Notice", "")
+        self.error_banner.retry_requested.connect(self.run_scan)
+        self.error_banner.hide()
+        self.body_layout.addWidget(self.error_banner)
+
+        filter_card = SentinelCard("Search, Protocol Filter & Sort")
         row = QHBoxLayout()
-        search_box = QLineEdit()
-        search_box.setPlaceholderText("Filter by SSID...")
-        row.addWidget(search_box, 1)
-        inspect_btn = QPushButton("Inspect Sample Details")
-        inspect_btn.setObjectName("SecondaryButton")
-        inspect_btn.clicked.connect(lambda: self.navigate(ScreenId.NETWORK_DETAILS))
-        row.addWidget(inspect_btn)
+        self.search_box = QLineEdit()
+        self.search_box.setPlaceholderText("Search SSID or BSSID...")
+        self.search_box.textChanged.connect(self._refresh_table)
+
+        self.protocol_combo = QComboBox()
+        self.protocol_combo.addItems(["All", "WPA3", "WPA2", "WPA", "WEP", "Open"])
+        self.protocol_combo.currentTextChanged.connect(self._refresh_table)
+
+        self.sort_btn = QPushButton("Signal: High → Low")
+        self.sort_btn.setObjectName("SecondaryButton")
+        self.sort_btn.clicked.connect(self._toggle_sort)
+
+        row.addWidget(self.search_box, 1)
+        row.addWidget(self.protocol_combo)
+        row.addWidget(self.sort_btn)
         filter_card.card_layout.addLayout(row)
         self.body_layout.addWidget(filter_card)
 
         list_card = SentinelCard(
             "Discovered Access Points",
-            "Respects OS permissions and scan throttling. Select a network to inspect telemetry or connect with authorized credentials.",
+            "OS-compliant scan respecting Windows permissions. Select any network to inspect details or authorize a connection.",
         )
-        connect_btn = QPushButton("Go to Authorized Connection Manager")
-        connect_btn.setObjectName("PrimaryButton")
+        self.status_label = QLabel("Click 'Refresh Scan' to discover nearby Wi-Fi networks.")
+        self.status_label.setObjectName("MutedText")
+        list_card.card_layout.addWidget(self.status_label)
+
+        self.table = QTableWidget(0, 8)
+        self.table.setHorizontalHeaderLabels(
+            ["SSID", "BSSID", "Signal", "Freq / Band", "Channel", "Protocol", "Status", "Timestamp"]
+        )
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setMinimumHeight(240)
+        self.table.itemDoubleClicked.connect(lambda _item: self._inspect_selected())
+        list_card.card_layout.addWidget(self.table)
+
+        action_row = QHBoxLayout()
+        inspect_btn = QPushButton("Inspect Network Details")
+        inspect_btn.setObjectName("PrimaryButton")
+        inspect_btn.clicked.connect(self._inspect_selected)
+
+        connect_btn = QPushButton("Connect (Authorized)")
+        connect_btn.setObjectName("SecondaryButton")
         connect_btn.clicked.connect(lambda: self.navigate(ScreenId.CONNECTION_MANAGER))
-        list_card.card_layout.addWidget(connect_btn)
+        action_row.addWidget(inspect_btn)
+        action_row.addWidget(connect_btn)
+        list_card.card_layout.addLayout(action_row)
+
         self.body_layout.addWidget(list_card)
         self.finish_layout()
+
+    def run_scan(self) -> ScanResultBundle:
+        bundle = self.scanner.scan()
+        self.load_scan_bundle(bundle)
+        if self._on_scan_completed:
+            self._on_scan_completed(bundle)
+        return bundle
+
+    def load_scan_bundle(self, bundle: ScanResultBundle) -> None:
+        self._all_networks = list(bundle.networks)
+        if bundle.error_message:
+            self.error_banner.show()
+            self.status_label.setText(f"{bundle.status_message} ({bundle.error_message})")
+        else:
+            self.error_banner.hide()
+            self.status_label.setText(f"{bundle.status_message} • {bundle.timestamp}")
+        self._refresh_table()
+
+    def _toggle_sort(self) -> None:
+        self._sort_desc = not self._sort_desc
+        self.sort_btn.setText("Signal: High → Low" if self._sort_desc else "Signal: Low → High")
+        self._refresh_table()
+
+    def _refresh_table(self) -> None:
+        self._visible_networks = filter_and_sort_networks(
+            self._all_networks,
+            search_query=self.search_box.text(),
+            protocol_filter=self.protocol_combo.currentText(),
+            descending_signal=self._sort_desc,
+        )
+        self.table.setRowCount(len(self._visible_networks))
+        for row_idx, net in enumerate(self._visible_networks):
+            freq_txt = f"{net.frequency_mhz} MHz ({net.band})" if net.frequency_mhz else net.band
+            chan_txt = str(net.channel) if net.channel is not None else "—"
+            cells = [
+                net.ssid,
+                net.bssid,
+                f"{net.signal_percent}% ({net.signal_dbm} dBm)",
+                freq_txt,
+                chan_txt,
+                f"{net.security_protocol} ({net.cipher})",
+                net.network_status,
+                net.discovery_timestamp,
+            ]
+            for col_idx, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col_idx == 5 and net.risk_hint in ("High", "Critical"):
+                    item.setForeground(Qt.GlobalColor.red)
+                self.table.setItem(row_idx, col_idx, item)
+
+    def _inspect_selected(self) -> None:
+        row = self.table.currentRow()
+        if row < 0 and self._visible_networks:
+            row = 0
+        if 0 <= row < len(self._visible_networks):
+            selected = self._visible_networks[row]
+            if self._on_network_selected:
+                self._on_network_selected(selected)
+            self.navigate(ScreenId.NETWORK_DETAILS)
+        else:
+            self.notify("Run a scan and select a network first.")
 
 
 class NetworkDetailsScreen(BaseScreen):
@@ -121,20 +286,49 @@ class NetworkDetailsScreen(BaseScreen):
         ai_btn.clicked.connect(lambda: self.navigate(ScreenId.AI_ANALYSIS))
         self.header_actions.addWidget(ai_btn)
 
-        facts = SentinelCard("Observed Facts", "Directly reported by OS Wi-Fi discovery interfaces.")
-        facts.card_layout.addWidget(QLabel("SSID, BSSID (where permitted), RSSI (dBm), Band, Channel, Protocol, Timestamp"))
+        self.facts_card = SentinelCard("Observed Facts", "Directly reported by OS Wi-Fi discovery interfaces.")
+        self.facts_label = QLabel("Select a discovered network from Wi-Fi Discovery to view observed telemetry.")
+        self.facts_label.setWordWrap(True)
+        self.facts_card.card_layout.addWidget(self.facts_label)
 
-        inferred = SentinelCard("Inferred Risks", "Deterministic & AI configuration risk classification.")
-        inferred.card_layout.addWidget(RiskBadge("Medium"))
-        inferred.card_layout.addWidget(QLabel("Protocol weakness notes and signal/configuration context."))
+        self.inferred_card = SentinelCard("Inferred Risks & Warnings", "Risk classification derived from observed settings.")
+        self.risk_badge = RiskBadge("Medium")
+        self.warnings_label = QLabel("No network selected yet.")
+        self.warnings_label.setWordWrap(True)
+        self.inferred_card.card_layout.addWidget(self.risk_badge)
+        self.inferred_card.card_layout.addWidget(self.warnings_label)
 
-        unknowns = SentinelCard("Unknown Information", "Properties not observable passively.")
-        unknowns.card_layout.addWidget(QLabel("Router firmware patch level, AP client isolation, upstream ISP path, evil-twin status."))
+        unknowns = SentinelCard("Unknown Information", "Properties not observable passively without router access.")
+        unknowns.card_layout.addWidget(
+            QLabel(
+                "• Router firmware version & patch state\n"
+                "• AP client isolation & WPS administrative status\n"
+                "• Upstream ISP / DNS tampering or evil-twin legitimacy"
+            )
+        )
 
-        self.body_layout.addWidget(facts)
-        self.body_layout.addWidget(inferred)
+        self.body_layout.addWidget(self.facts_card)
+        self.body_layout.addWidget(self.inferred_card)
         self.body_layout.addWidget(unknowns)
         self.finish_layout()
+
+    def display_network(self, net: DiscoveredNetwork) -> None:
+        freq_txt = f"{net.frequency_mhz} MHz" if net.frequency_mhz else "Unavailable"
+        self.facts_label.setText(
+            f"SSID: {net.ssid}\n"
+            f"BSSID: {net.bssid}\n"
+            f"Security Protocol: {net.security_protocol} (Auth: {net.auth_raw}, Cipher: {net.cipher})\n"
+            f"Signal Strength: {net.signal_percent}% ({net.signal_dbm} dBm)\n"
+            f"Band / Frequency / Channel: {net.band} / {freq_txt} / Ch {net.channel or 'N/A'}\n"
+            f"Radio Type: {net.radio_type or 'N/A'}\n"
+            f"Network Status: {net.network_status}\n"
+            f"Discovery Timestamp: {net.discovery_timestamp}"
+        )
+        self.risk_badge.set_level(net.risk_hint)
+        if net.security_warnings:
+            self.warnings_label.setText("\n".join(f"⚠ {w}" for w in net.security_warnings))
+        else:
+            self.warnings_label.setText("No immediate legacy-protocol warnings observed in broadcast beacons.")
 
 
 class AiAnalysisScreen(BaseScreen):
@@ -162,7 +356,6 @@ class AiAnalysisScreen(BaseScreen):
             "4. Side-by-Side Network Security Comparison"
         )
         notes.setWordWrap(True)
-        gauge_row.addLayout(QHBoxLayout())
         gauge_row.addWidget(notes, 1)
         card.card_layout.addLayout(gauge_row)
         self.body_layout.addWidget(card)

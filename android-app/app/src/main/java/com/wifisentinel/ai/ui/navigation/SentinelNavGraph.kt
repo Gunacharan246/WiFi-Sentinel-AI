@@ -11,6 +11,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.wifisentinel.ai.ui.screens.*
+import com.wifisentinel.ai.wifi.DiscoveredNetwork
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -22,6 +23,8 @@ fun SentinelNavGraph(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentScreen = Screen.fromRoute(backStackEntry?.destination?.route)
     var currentUser by remember { mutableStateOf("Local Analyst") }
+    var discoveredNetworks by remember { mutableStateOf<List<DiscoveredNetwork>>(emptyList()) }
+    var selectedNetwork by remember { mutableStateOf<DiscoveredNetwork?>(null) }
 
     val navigateTo: (Screen) -> Unit = { target ->
         navController.navigate(target.route) {
@@ -84,9 +87,16 @@ fun SentinelNavGraph(
             composable(Screen.BiometricAuth.route) {
                 BiometricAuthScreen(navigateTo) { currentUser = it }
             }
-            composable(Screen.Dashboard.route) { DashboardScreen(navigateTo) }
-            composable(Screen.WifiDiscovery.route) { WifiDiscoveryScreen(navigateTo) }
-            composable(Screen.NetworkDetails.route) { NetworkDetailsScreen(navigateTo) }
+            composable(Screen.Dashboard.route) { DashboardScreen(discoveredNetworks, navigateTo) }
+            composable(Screen.WifiDiscovery.route) {
+                WifiDiscoveryScreen(
+                    networks = discoveredNetworks,
+                    onScanResults = { discoveredNetworks = it },
+                    onSelectNetwork = { selectedNetwork = it },
+                    onNavigate = navigateTo
+                )
+            }
+            composable(Screen.NetworkDetails.route) { NetworkDetailsScreen(selectedNetwork, navigateTo) }
             composable(Screen.AiAnalysis.route) { AiAnalysisScreen(navigateTo) }
             composable(Screen.ConnectionManager.route) { ConnectionManagerScreen(navigateTo) }
             composable(Screen.PasswordVault.route) { PasswordVaultScreen(navigateTo) }

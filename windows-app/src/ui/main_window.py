@@ -189,6 +189,16 @@ class MainWindow(QMainWindow):
             self.navigate_to, self.show_toast, self.auth_manager, self.secure_logout
         )
         self.activity_screen = ActivityHistoryScreen(self.navigate_to, self.show_toast, self.auth_manager)
+        self.dashboard_screen = DashboardScreen(
+            self.navigate_to, self.show_toast, on_scan_requested=self.trigger_wifi_scan
+        )
+        self.network_details_screen = NetworkDetailsScreen(self.navigate_to, self.show_toast)
+        self.wifi_discovery_screen = WifiDiscoveryScreen(
+            self.navigate_to,
+            self.show_toast,
+            on_network_selected=self.network_details_screen.display_network,
+            on_scan_completed=self.dashboard_screen.update_from_scan,
+        )
         screens: dict[ScreenId, QWidget] = {
             ScreenId.SPLASH: SplashScreen(self.navigate_to, self.show_toast),
             ScreenId.WELCOME: WelcomeScreen(self.navigate_to, self.show_toast),
@@ -198,9 +208,9 @@ class MainWindow(QMainWindow):
             ScreenId.BIOMETRIC_AUTH: BiometricAuthScreen(
                 self.navigate_to, self.show_toast, self.auth_manager, self._on_authenticated
             ),
-            ScreenId.DASHBOARD: DashboardScreen(self.navigate_to, self.show_toast),
-            ScreenId.WIFI_DISCOVERY: WifiDiscoveryScreen(self.navigate_to, self.show_toast),
-            ScreenId.NETWORK_DETAILS: NetworkDetailsScreen(self.navigate_to, self.show_toast),
+            ScreenId.DASHBOARD: self.dashboard_screen,
+            ScreenId.WIFI_DISCOVERY: self.wifi_discovery_screen,
+            ScreenId.NETWORK_DETAILS: self.network_details_screen,
             ScreenId.AI_ANALYSIS: AiAnalysisScreen(self.navigate_to, self.show_toast),
             ScreenId.CONNECTION_MANAGER: ConnectionManagerScreen(self.navigate_to, self.show_toast),
             ScreenId.PASSWORD_VAULT: PasswordVaultScreen(self.navigate_to, self.show_toast),
@@ -220,6 +230,10 @@ class MainWindow(QMainWindow):
     def _on_authenticated(self, username: str) -> None:
         self.profile_screen.set_username(username)
         self.activity_screen.refresh_events()
+
+    def trigger_wifi_scan(self) -> None:
+        bundle = self.wifi_discovery_screen.run_scan()
+        self.show_toast(bundle.status_message)
 
     def secure_logout(self) -> None:
         self.auth_manager.logout("SECURE_LOGOUT")
