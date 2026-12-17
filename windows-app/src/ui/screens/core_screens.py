@@ -27,6 +27,7 @@ from ui.components.widgets import (
     StatTile,
 )
 from ui.screens.base_screen import BaseScreen
+from wifi.analyzer import NetworkSecurityReport, analyze_network, compare_discovered_networks
 from wifi.models import DiscoveredNetwork, ScanResultBundle
 from wifi.scanner import WindowsWifiScanner, filter_and_sort_networks
 
@@ -286,49 +287,57 @@ class NetworkDetailsScreen(BaseScreen):
         ai_btn.clicked.connect(lambda: self.navigate(ScreenId.AI_ANALYSIS))
         self.header_actions.addWidget(ai_btn)
 
+        score_card = SentinelCard("Security Score & Encryption Explanation")
+        score_row = QHBoxLayout()
+        self.score_gauge = SecurityScoreGauge(0, "SECURITY")
+        score_col = QVBoxLayout()
+        self.risk_badge = RiskBadge("Medium")
+        self.encryption_label = QLabel("Select a discovered network to view encryption details.")
+        self.encryption_label.setWordWrap(True)
+        score_col.addWidget(self.risk_badge)
+        score_col.addWidget(self.encryption_label)
+        score_row.addWidget(self.score_gauge)
+        score_row.addLayout(score_col, 1)
+        score_card.card_layout.addLayout(score_row)
+
         self.facts_card = SentinelCard("Observed Facts", "Directly reported by OS Wi-Fi discovery interfaces.")
         self.facts_label = QLabel("Select a discovered network from Wi-Fi Discovery to view observed telemetry.")
         self.facts_label.setWordWrap(True)
         self.facts_card.card_layout.addWidget(self.facts_label)
 
-        self.inferred_card = SentinelCard("Inferred Risks & Warnings", "Risk classification derived from observed settings.")
-        self.risk_badge = RiskBadge("Medium")
+        self.inferred_card = SentinelCard("Inferred Risks, Weaknesses & Recommendations", "Derived from observable settings.")
         self.warnings_label = QLabel("No network selected yet.")
         self.warnings_label.setWordWrap(True)
-        self.inferred_card.card_layout.addWidget(self.risk_badge)
         self.inferred_card.card_layout.addWidget(self.warnings_label)
 
         unknowns = SentinelCard("Unknown Information", "Properties not observable passively without router access.")
-        unknowns.card_layout.addWidget(
-            QLabel(
-                "• Router firmware version & patch state\n"
-                "• AP client isolation & WPS administrative status\n"
-                "• Upstream ISP / DNS tampering or evil-twin legitimacy"
-            )
+        self.unknowns_label = QLabel(
+            "• Router firmware version & patch state\n"
+            "• AP client isolation & PMF enforcement\n"
+            "• Upstream ISP / evil-twin legitimacy (never inferred from SSID/signal alone)"
         )
+        self.unknowns_label.setWordWrap(True)
+        unknowns.card_layout.addWidget(self.unknowns_label)
 
+        self.body_layout.addWidget(score_card)
         self.body_layout.addWidget(self.facts_card)
         self.body_layout.addWidget(self.inferred_card)
         self.body_layout.addWidget(unknowns)
         self.finish_layout()
 
     def display_network(self, net: DiscoveredNetwork) -> None:
-        freq_txt = f"{net.frequency_mhz} MHz" if net.frequency_mhz else "Unavailable"
-        self.facts_label.setText(
-            f"SSID: {net.ssid}\n"
-            f"BSSID: {net.bssid}\n"
-            f"Security Protocol: {net.security_protocol} (Auth: {net.auth_raw}, Cipher: {net.cipher})\n"
-            f"Signal Strength: {net.signal_percent}% ({net.signal_dbm} dBm)\n"
-            f"Band / Frequency / Channel: {net.band} / {freq_txt} / Ch {net.channel or 'N/A'}\n"
-            f"Radio Type: {net.radio_type or 'N/A'}\n"
-            f"Network Status: {net.network_status}\n"
-            f"Discovery Timestamp: {net.discovery_timestamp}"
-        )
-        self.risk_badge.set_level(net.risk_hint)
-        if net.security_warnings:
-            self.warnings_label.setText("\n".join(f"⚠ {w}" for w in net.security_warnings))
-        else:
-            self.warnings_label.setText("No immediate legacy-protocol warnings observed in broadcast beacons.")
+        report: NetworkSecurityReport = analyze_network(net)
+        self.score_gauge.set_score(report.security_score)
+        self.risk_badge.set_level(report.risk_level)
+        self.encryption_label.setText(report.encryption_explanation)
+        self.facts_label.setText("\n".join(report.observed_facts))
+
+        sections = ["Inferred Risks:"] + [f"• {r}" for r in report.inferred_risks]
+        if report.weaknesses:
+            sections += ["", "Configuration Weaknesses:"] + [f"⚠ {w}" for w in report.weaknesses]
+        sections += ["", "Security Recommendations:"] + [f"✓ {rec}" for rec in report.recommendations]
+        self.warnings_label.setText("\n".join(sections))
+        self.unknowns_label.setText("\n".join(f"• {u}" for u in report.unknown_information))
 
 
 class AiAnalysisScreen(BaseScreen):
@@ -347,16 +356,38 @@ class AiAnalysisScreen(BaseScreen):
             "Trained exclusively on documented synthetic telemetry. Advisory risk assessment only — never guarantees total network safety.",
         )
         gauge_row = QHBoxLayout()
-        gauge_row.addWidget(SecurityScoreGauge(78, "AI SCORE"))
+        self.ai_gauge = SecurityScoreGauge(78, "AVG SCORE")
+        gauge_row.addWidget(self.ai_gauge)
         notes = QLabel(
-            "Pipeline Components (Phase 6):\n"
-            "1. Configuration Risk Classifier (Low / Medium / High / Critical)\n"
-            "2. Synthetic Anomaly Detector\n"
-            "3. Feature Attribution & Hardening Recommendations\n"
-            "4. Side-by-Side Network Security Comparison"
+            "Analysis Capabilities:\n"
+            "• Rule-Based + ML Configuration Risk Classification (Low / Medium / High / Critical)\n"
+            "• Synthetic Anomaly Detection (Phase 6)\n"
+            "• Side-by-Side Network Security Comparison"
         )
         notes.setWordWrap(True)
         gauge_row.addWidget(notes, 1)
         card.card_layout.addLayout(gauge_row)
         self.body_layout.addWidget(card)
+
+        comp_card = SentinelCard("Network Security Comparison", "Ranked side-by-side comparison of discovered networks.")
+        self.comparison_table = QTableWidget(0, 5)
+        self.comparison_table.setHorizontalHeaderLabels(
+            ["Rank", "SSID", "Protocol", "Score (0-100)", "Risk Level"]
+        )
+        self.comparison_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.comparison_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.comparison_table.setMinimumHeight(200)
+        comp_card.card_layout.addWidget(self.comparison_table)
+        self.body_layout.addWidget(comp_card)
         self.finish_layout()
+
+    def update_comparison(self, networks: list[DiscoveredNetwork]) -> None:
+        ranked = compare_discovered_networks(networks)
+        self.comparison_table.setRowCount(len(ranked))
+        if ranked:
+            avg = int(sum(r.security_score for r in ranked) / len(ranked))
+            self.ai_gauge.set_score(avg)
+        for idx, rep in enumerate(ranked):
+            vals = [f"#{idx + 1}", rep.ssid, rep.protocol, str(rep.security_score), rep.risk_level]
+            for col, val in enumerate(vals):
+                self.comparison_table.setItem(idx, col, QTableWidgetItem(val))

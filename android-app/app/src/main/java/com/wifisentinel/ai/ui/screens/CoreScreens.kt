@@ -17,6 +17,7 @@ import com.wifisentinel.ai.core.theme.RiskBadge
 import com.wifisentinel.ai.core.theme.SecurityScoreRing
 import com.wifisentinel.ai.core.theme.SentinelCard
 import com.wifisentinel.ai.core.theme.SentinelErrorBanner
+import com.wifisentinel.ai.domain.WifiSecurityAnalyzer
 import com.wifisentinel.ai.ui.navigation.Screen
 import com.wifisentinel.ai.wifi.DiscoveredNetwork
 import com.wifisentinel.ai.wifi.ScanState
@@ -201,35 +202,43 @@ fun NetworkDetailsScreen(
     selectedNetwork: DiscoveredNetwork? = null,
     onNavigate: (Screen) -> Unit
 ) {
+    val report = remember(selectedNetwork) { selectedNetwork?.let { WifiSecurityAnalyzer.analyze(it) } }
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (report != null) {
+            SentinelCard(title = "Security Score & Encryption", subtitle = report.ssid) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    SecurityScoreRing(score = report.securityScore, label = "SECURITY")
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        RiskBadge(report.riskLevel)
+                        Text(report.encryptionExplanation, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
         SentinelCard(
             title = "Observed Facts",
             subtitle = selectedNetwork?.ssid ?: "Select a network in Wi-Fi Discovery"
         ) {
-            if (selectedNetwork == null) {
+            if (report == null) {
                 Text("No network selected yet.")
             } else {
-                Text("BSSID: ${selectedNetwork.bssid}")
-                Text("Protocol: ${selectedNetwork.protocol.displayName} (${selectedNetwork.capabilitiesRaw})")
-                Text("Signal: ${selectedNetwork.rssiDbm} dBm")
-                Text("Frequency / Channel: ${selectedNetwork.frequencyMhz} MHz (${selectedNetwork.bandLabel}, Ch ${selectedNetwork.channel})")
-                Text("Status: ${selectedNetwork.status}")
+                report.observedFacts.forEach { fact -> Text("• $fact") }
             }
         }
-        SentinelCard(title = "Inferred Risks & Warnings", subtitle = "Derived from observable beacon settings") {
-            RiskBadge(selectedNetwork?.riskHint ?: "Medium")
-            val warnings = selectedNetwork?.securityWarnings.orEmpty()
-            if (warnings.isEmpty()) {
-                Text("No immediate legacy-protocol warnings observed.")
-            } else {
-                warnings.forEach { w -> Text("• $w") }
-            }
+        SentinelCard(title = "Inferred Risks & Recommendations", subtitle = "Derived from observable settings") {
+            RiskBadge(report?.riskLevel ?: "Medium")
+            report?.inferredRisks?.forEach { risk -> Text("• $risk") }
+            report?.weaknesses?.forEach { w -> Text("⚠ $w") }
+            report?.recommendations?.forEach { rec -> Text("✓ $rec") }
         }
         SentinelCard(title = "Unknown Information", subtitle = "Properties not observable passively") {
-            Text("Router firmware patch state, client isolation, upstream ISP path, evil-twin legitimacy.")
+            val unknowns = report?.unknownInformation ?: listOf(
+                "Router firmware patch state, client isolation, upstream ISP path, evil-twin legitimacy."
+            )
+            unknowns.forEach { u -> Text("• $u") }
             Button(onClick = { onNavigate(Screen.AiAnalysis) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Run AI Security Analysis")
             }
