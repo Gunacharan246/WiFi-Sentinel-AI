@@ -10,8 +10,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import com.wifisentinel.ai.core.theme.RiskBadge
 import com.wifisentinel.ai.core.theme.SentinelCard
+import com.wifisentinel.ai.security.BiometricAuthHelper
+import com.wifisentinel.ai.security.EncryptedPasswordVault
+import com.wifisentinel.ai.security.SecureClipboardHelper
 import com.wifisentinel.ai.ui.navigation.Screen
 import com.wifisentinel.ai.wifi.AuthorizedNetworkRecord
 import com.wifisentinel.ai.wifi.DiscoveredNetwork
@@ -104,7 +108,18 @@ fun ConnectionManagerScreen(
 
 @Composable
 fun PasswordVaultScreen(onNavigate: (Screen) -> Unit) {
-    var locked by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
+    val vault = remember { EncryptedPasswordVault() }
+    var unlocked by remember { mutableStateOf(vault.isUnlocked) }
+    var search by remember { mutableStateOf("") }
+    var newSsid by remember { mutableStateOf("") }
+    var newPass by remember { mutableStateOf("") }
+    var revealed by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf("Vault locked. Re-authenticate via BiometricPrompt to reveal.") }
+
+    val entries = remember(unlocked, search, status) { vault.listEntries(search) }
+
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -113,11 +128,97 @@ fun PasswordVaultScreen(onNavigate: (Screen) -> Unit) {
             title = "Encrypted Password Vault",
             subtitle = "AES-256-GCM protected by Android Keystore. Zero plaintext storage or transmission."
         ) {
-            RiskBadge("Low")
-            Text(if (locked) "Vault Status: Locked (Biometric re-auth required)" else "Vault Status: Unlocked locally")
-            Button(onClick = { locked = !locked }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (locked) "Verify & Unlock Vault" else "Lock Vault Now")
+            RiskBadge(if (unlocked) "Low" else "Medium")
+            Text(status)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        if (activity != null) {
+                            BiometricAuthHelper.promptBiometric(
+                                activity = activity,
+                                title = "Unlock Password Vault",
+                                onSuccess = {
+                                    vault.unlock()
+                                    unlocked = true
+                                    status = "Vault unlocked locally."
+                                },
+                                onFallbackRequested = { msg -> status = msg }
+                            )
+                        } else {
+                            status = "BiometricPrompt requires FragmentActivity."
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Biometric Unlock")
+                }
+                OutlinedButton(
+                    onClick = {
+                        vault.lock()
+                        unlocked = false
+                        revealed = null
+                        status = "Vault locked."
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Lock Vault")
+                }
             }
+        }
+
+        SentinelCard(title = "Saved Credentials", subtitle = "Masked by default") {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                label = { Text("Search SSID") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (unlocked) {
+                OutlinedTextField(value = newSsid, onValueChange = { newSsid = it }, label = { Text("New SSID") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = newPass,
+                    onValueChange = { newPass = it },
+                    label = { Text("Passphrase") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        runCatching { vault.addEntry(newSsid, "WPA2", newPass) }
+                            .onSuccess {
+                                newSsid = ""
+                                newPass = ""
+                                status = "Saved encrypted entry for ${it.ssid}."
+                            }
+                            .onFailure { status = it.message ?: "Error saving entry." }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Add Encrypted Credential")
+                }
+            }
+            entries.forEach { entry ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${entry.ssid} (${entry.protocol})  ${entry.maskedPassword}")
+                    Row {
+                        TextButton(onClick = {
+                            runCatching { vault.revealPassword(entry.entryId) }
+                                .onSuccess {
+                                    revealed = "${entry.ssid}: $it"
+                                    SecureClipboardHelper.copySensitive(context, entry.ssid, it)
+                                    status = "Copied with auto-clear."
+                                }
+                                .onFailure { status = it.message ?: "Unlock vault first." }
+                        }) { Text("Reveal/Copy") }
+                        TextButton(onClick = {
+                            runCatching { vault.deleteEntry(entry.entryId) }
+                                .onSuccess { status = "Deleted ${entry.ssid}." }
+                                .onFailure { status = it.message ?: "Unlock vault first." }
+                        }) { Text("Delete") }
+                    }
+                }
+            }
+            revealed?.let { Text(it) }
             OutlinedButton(onClick = { onNavigate(Screen.Dashboard) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Back to Dashboard")
             }

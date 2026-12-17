@@ -2,17 +2,30 @@
 
 from __future__ import annotations
 
+import hashlib
+
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
 )
 
 from core.navigation import ScreenId
+from security.auth_manager import AuthManager
+from security.vault import EncryptedPasswordVault, VaultError, VaultLockedError
 from ui.components.widgets import RiskBadge, SentinelCard
 from ui.screens.base_screen import BaseScreen
 from wifi.connection_manager import WindowsConnectionManager
@@ -167,27 +180,292 @@ class ConnectionManagerScreen(BaseScreen):
         self.refresh_authorized_list()
 
 
-class PasswordVaultScreen(BaseScreen):
-    """Screen 10: AES-256-GCM encrypted local credential vault."""
+class _VaultEntryDialog(QDialog):
+    def __init__(
+        self,
+        title: str,
+        ssid: str = "",
+        protocol: str = "WPA2",
+        notes: str = "",
+        require_password: bool = True,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        layout = QFormLayout(self)
+        self.ssid_edit = QLineEdit(ssid)
+        self.proto_combo = QComboBox()
+        self.proto_combo.addItems(["WPA3", "WPA2", "WPA", "Open"])
+        idx = self.proto_combo.findText(protocol)
+        if idx >= 0:
+            self.proto_combo.setCurrentIndex(idx)
+        self.pass_edit = QLineEdit()
+        self.pass_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.pass_edit.setPlaceholderText("Required" if require_password else "Leave blank to keep existing")
+        self.notes_edit = QLineEdit(notes)
 
-    def __init__(self, navigate, notify, parent=None) -> None:
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout.addRow("SSID:", self.ssid_edit)
+        layout.addRow("Protocol:", self.proto_combo)
+        layout.addRow("Passphrase:", self.pass_edit)
+        layout.addRow("Notes:", self.notes_edit)
+        layout.addRow(buttons)
+
+
+class PasswordVaultScreen(BaseScreen):
+    """Screen 10: AES-256-GCM + DPAPI encrypted local credential vault."""
+
+    def __init__(
+        self,
+        navigate,
+        notify,
+        auth_manager: AuthManager | None = None,
+        vault: EncryptedPasswordVault | None = None,
+        clipboard_clear_ms: int = 15000,
+        parent=None,
+    ) -> None:
         super().__init__(ScreenId.PASSWORD_VAULT, navigate, notify, parent)
+        self.auth_manager = auth_manager or AuthManager()
+        self.vault = vault or EncryptedPasswordVault()
+        self.clipboard_clear_ms = clipboard_clear_ms
+        self._visible_entries = []
+        self._copied_digest: str | None = None
+        self._clip_timer = QTimer(self)
+        self._clip_timer.setSingleShot(True)
+        self._clip_timer.timeout.connect(self.clear_clipboard_if_owned)
 
         lock_btn = QPushButton("Lock Vault Now")
         lock_btn.setObjectName("DangerButton")
-        lock_btn.clicked.connect(lambda: self.notify("Vault locked (AES-256-GCM + DPAPI implemented in Phase 8)."))
+        lock_btn.clicked.connect(self.lock_vault)
         self.header_actions.addWidget(lock_btn)
 
-        card = SentinelCard(
+        auth_card = SentinelCard(
             "Zero-Leakage Credential Storage",
-            "Passwords stay encrypted on this device with AES-256-GCM & Windows DPAPI. Masked by default; re-auth required to reveal.",
+            "AES-256-GCM + Windows DPAPI. Passwords are hidden by default and require re-authentication to reveal or copy.",
         )
-        badge = RiskBadge("Low")
-        badge.setText("● AES-256-GCM + DPAPI PROTECTED")
-        card.card_layout.addWidget(badge)
-        card.card_layout.addWidget(QLabel("No credentials are ever logged, reported, or transmitted to the AI backend."))
-        self.body_layout.addWidget(card)
+        self.lock_badge = RiskBadge("Medium")
+        self.lock_badge.setText("● VAULT LOCKED")
+        auth_card.card_layout.addWidget(self.lock_badge)
+
+        reauth_row = QHBoxLayout()
+        self.reauth_password = QLineEdit()
+        self.reauth_password.setPlaceholderText("Re-enter master password to unlock vault")
+        self.reauth_password.setEchoMode(QLineEdit.EchoMode.Password)
+        unlock_pw_btn = QPushButton("Unlock with Master Password")
+        unlock_pw_btn.setObjectName("PrimaryButton")
+        unlock_pw_btn.clicked.connect(self._unlock_with_password)
+        unlock_bio_btn = QPushButton("Unlock with Biometrics")
+        unlock_bio_btn.setObjectName("SecondaryButton")
+        unlock_bio_btn.clicked.connect(self._unlock_with_biometric)
+        reauth_row.addWidget(self.reauth_password, 1)
+        reauth_row.addWidget(unlock_pw_btn)
+        reauth_row.addWidget(unlock_bio_btn)
+        auth_card.card_layout.addLayout(reauth_row)
+        self.body_layout.addWidget(auth_card)
+
+        entries_card = SentinelCard("Saved Authorized Credentials")
+        search_row = QHBoxLayout()
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search saved SSIDs or notes...")
+        self.search_input.textChanged.connect(self.refresh_entries)
+        add_btn = QPushButton("+ Add Credential")
+        add_btn.setObjectName("PrimaryButton")
+        add_btn.clicked.connect(self._add_entry_dialog)
+        search_row.addWidget(self.search_input, 1)
+        search_row.addWidget(add_btn)
+        entries_card.card_layout.addLayout(search_row)
+
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["SSID", "Protocol", "Password", "Notes", "Updated"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setMinimumHeight(180)
+        entries_card.card_layout.addWidget(self.table)
+
+        self.revealed_label = QLabel("Revealed Secret: [Hidden — Re-authenticate and select Reveal]")
+        self.revealed_label.setObjectName("AccentLabel")
+        entries_card.card_layout.addWidget(self.revealed_label)
+
+        actions = QHBoxLayout()
+        reveal_btn = QPushButton("Reveal Password")
+        reveal_btn.setObjectName("SecondaryButton")
+        reveal_btn.clicked.connect(self.reveal_selected)
+        copy_btn = QPushButton("Copy (Auto-Clear)")
+        copy_btn.setObjectName("SecondaryButton")
+        copy_btn.clicked.connect(self.copy_selected_to_clipboard)
+        edit_btn = QPushButton("Edit")
+        edit_btn.setObjectName("SecondaryButton")
+        edit_btn.clicked.connect(self._edit_entry_dialog)
+        del_btn = QPushButton("Delete")
+        del_btn.setObjectName("DangerButton")
+        del_btn.clicked.connect(self.delete_selected)
+        actions.addWidget(reveal_btn)
+        actions.addWidget(copy_btn)
+        actions.addWidget(edit_btn)
+        actions.addWidget(del_btn)
+        entries_card.card_layout.addLayout(actions)
+        self.body_layout.addWidget(entries_card)
+
         self.finish_layout()
+        self.refresh_entries()
+
+    def _update_lock_badge(self) -> None:
+        if self.vault.is_unlocked:
+            self.lock_badge.set_level("Low")
+            self.lock_badge.setText("● VAULT UNLOCKED (AES-256-GCM)")
+        else:
+            self.lock_badge.set_level("Medium")
+            self.lock_badge.setText("● VAULT LOCKED")
+            self.revealed_label.setText("Revealed Secret: [Hidden — Re-authenticate and select Reveal]")
+
+    def _unlock_with_password(self) -> None:
+        pw = self.reauth_password.text()
+        self.reauth_password.clear()
+        ok, msg = self.vault.unlock_with_reauth(self.auth_manager, master_password=pw)
+        self._update_lock_badge()
+        self.notify(msg)
+        if ok:
+            self.refresh_entries()
+
+    def _unlock_with_biometric(self) -> None:
+        ok, msg = self.vault.unlock_with_reauth(self.auth_manager, use_biometric=True)
+        self._update_lock_badge()
+        self.notify(msg)
+        if ok:
+            self.refresh_entries()
+
+    def lock_vault(self) -> None:
+        self.vault.lock()
+        self.clear_clipboard_if_owned()
+        self._update_lock_badge()
+        self.notify("Credential vault locked.")
+
+    def refresh_entries(self) -> None:
+        self._visible_entries = self.vault.list_entries(self.search_input.text())
+        self.table.setRowCount(len(self._visible_entries))
+        for idx, entry in enumerate(self._visible_entries):
+            vals = [entry.ssid, entry.security_protocol, entry.masked_password, entry.notes, entry.updated_at]
+            for col, val in enumerate(vals):
+                self.table.setItem(idx, col, QTableWidgetItem(val))
+
+    def _selected_entry_id(self) -> str | None:
+        row = self.table.currentRow()
+        if row < 0 and self._visible_entries:
+            row = 0
+        if 0 <= row < len(self._visible_entries):
+            return self._visible_entries[row].entry_id
+        return None
+
+    def _add_entry_dialog(self) -> None:
+        if not self.vault.is_unlocked:
+            self.notify("Unlock the vault before adding credentials.")
+            return
+        dlg = _VaultEntryDialog("Add Authorized Wi-Fi Credential", parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            try:
+                self.vault.add_entry(
+                    dlg.ssid_edit.text(),
+                    dlg.proto_combo.currentText(),
+                    dlg.pass_edit.text(),
+                    dlg.notes_edit.text(),
+                )
+                self.refresh_entries()
+                self.notify("Credential encrypted with AES-256-GCM and saved.")
+            except VaultError as exc:
+                self.notify(str(exc))
+
+    def _edit_entry_dialog(self) -> None:
+        if not self.vault.is_unlocked:
+            self.notify("Unlock the vault before editing entries.")
+            return
+        entry_id = self._selected_entry_id()
+        if not entry_id:
+            self.notify("Select an entry first.")
+            return
+        current = next(e for e in self._visible_entries if e.entry_id == entry_id)
+        dlg = _VaultEntryDialog(
+            "Edit Credential",
+            ssid=current.ssid,
+            protocol=current.security_protocol,
+            notes=current.notes,
+            require_password=False,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            try:
+                self.vault.edit_entry(
+                    entry_id,
+                    dlg.ssid_edit.text(),
+                    dlg.proto_combo.currentText(),
+                    dlg.pass_edit.text() or None,
+                    dlg.notes_edit.text(),
+                )
+                self.refresh_entries()
+                self.notify("Credential updated and re-encrypted.")
+            except VaultError as exc:
+                self.notify(str(exc))
+
+    def delete_selected(self) -> None:
+        entry_id = self._selected_entry_id()
+        if not entry_id:
+            self.notify("Select an entry first.")
+            return
+        try:
+            self.vault.delete_entry(entry_id)
+            self.revealed_label.setText("Revealed Secret: [Hidden — Re-authenticate and select Reveal]")
+            self.refresh_entries()
+            self.notify("Credential entry deleted.")
+        except VaultLockedError as exc:
+            self.notify(str(exc))
+
+    def reveal_selected(self) -> str | None:
+        entry_id = self._selected_entry_id()
+        if not entry_id:
+            self.notify("Select an entry first.")
+            return None
+        try:
+            secret = self.vault.reveal_password(entry_id)
+            self.revealed_label.setText(f"Revealed Secret: {secret}")
+            return secret
+        except VaultError as exc:
+            self._update_lock_badge()
+            self.notify(str(exc))
+            return None
+
+    def copy_selected_to_clipboard(self) -> bool:
+        entry_id = self._selected_entry_id()
+        if not entry_id:
+            self.notify("Select an entry first.")
+            return False
+        try:
+            secret = self.vault.reveal_password(entry_id)
+        except VaultError as exc:
+            self._update_lock_badge()
+            self.notify(str(exc))
+            return False
+
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(secret)
+            self._copied_digest = hashlib.sha256(secret.encode("utf-8")).hexdigest()
+            self._clip_timer.start(self.clipboard_clear_ms)
+            self.notify(f"Copied securely. Clipboard will auto-clear in {self.clipboard_clear_ms // 1000}s.")
+            return True
+        return False
+
+    def clear_clipboard_if_owned(self) -> None:
+        clipboard = QApplication.clipboard()
+        if clipboard is None or self._copied_digest is None:
+            return
+        current_digest = hashlib.sha256(clipboard.text().encode("utf-8")).hexdigest()
+        if current_digest == self._copied_digest:
+            clipboard.clear()
+        self._copied_digest = None
 
 
 class EducationLabScreen(BaseScreen):

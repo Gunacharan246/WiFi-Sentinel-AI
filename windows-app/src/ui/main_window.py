@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from core.navigation import SCREEN_MAP, SCREEN_REGISTRY, ScreenId
 from core.theme import ThemeMode, build_stylesheet
 from security.auth_manager import AuthManager
+from security.vault import EncryptedPasswordVault
 from ui.components.widgets import ToastBanner
 from ui.screens.core_screens import (
     AiAnalysisScreen,
@@ -51,6 +52,7 @@ class MainWindow(QMainWindow):
         self,
         start_screen: ScreenId = ScreenId.SPLASH,
         auth_manager: AuthManager | None = None,
+        vault: EncryptedPasswordVault | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("WiFi Sentinel AI — Cybersecurity Platform")
@@ -58,6 +60,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(960, 640)
 
         self.auth_manager = auth_manager or AuthManager()
+        self.vault = vault or EncryptedPasswordVault()
         self._theme_mode: ThemeMode = "dark"
         self._nav_buttons: dict[ScreenId, QPushButton] = {}
         self._screens: dict[ScreenId, QWidget] = {}
@@ -107,8 +110,10 @@ class MainWindow(QMainWindow):
         return super().eventFilter(watched, event)
 
     def enforce_session_timeout(self, now=None) -> bool:
-        """Lock active session if idle timeout has elapsed."""
+        """Lock active session and vault if idle timeout has elapsed."""
+        self.vault.check_auto_lock(now=now)
         if self.auth_manager.check_idle_timeout(now=now):
+            self.password_vault_screen.lock_vault()
             self.show_toast("Session locked automatically due to inactivity.")
             self.navigate_to(ScreenId.LOGIN)
             return True
@@ -195,6 +200,9 @@ class MainWindow(QMainWindow):
         self.network_details_screen = NetworkDetailsScreen(self.navigate_to, self.show_toast)
         self.ai_analysis_screen = AiAnalysisScreen(self.navigate_to, self.show_toast)
         self.connection_manager_screen = ConnectionManagerScreen(self.navigate_to, self.show_toast)
+        self.password_vault_screen = PasswordVaultScreen(
+            self.navigate_to, self.show_toast, self.auth_manager, self.vault
+        )
         self.wifi_discovery_screen = WifiDiscoveryScreen(
             self.navigate_to,
             self.show_toast,
@@ -216,7 +224,7 @@ class MainWindow(QMainWindow):
             ScreenId.NETWORK_DETAILS: self.network_details_screen,
             ScreenId.AI_ANALYSIS: self.ai_analysis_screen,
             ScreenId.CONNECTION_MANAGER: self.connection_manager_screen,
-            ScreenId.PASSWORD_VAULT: PasswordVaultScreen(self.navigate_to, self.show_toast),
+            ScreenId.PASSWORD_VAULT: self.password_vault_screen,
             ScreenId.EDUCATION_LAB: EducationLabScreen(self.navigate_to, self.show_toast),
             ScreenId.SECURITY_REPORTS: SecurityReportsScreen(self.navigate_to, self.show_toast),
             ScreenId.ACTIVITY_HISTORY: self.activity_screen,
@@ -249,6 +257,7 @@ class MainWindow(QMainWindow):
         self.show_toast(bundle.status_message)
 
     def secure_logout(self) -> None:
+        self.password_vault_screen.lock_vault()
         self.auth_manager.logout("SECURE_LOGOUT")
         self.profile_screen.set_username("Not signed in")
         self.activity_screen.refresh_events()
