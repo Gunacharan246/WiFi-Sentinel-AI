@@ -18,12 +18,23 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QProgressBar,
     QPushButton,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
 )
 
 from core.navigation import ScreenId
+from education.lab_engine import (
+    FICTIONAL_LAB_NETWORKS,
+    LEARNING_MODULES,
+    PROTOCOL_COMPARISON_MATRIX,
+    analyze_local_password_strength,
+    simulate_scenario_remediation,
+)
 from security.auth_manager import AuthManager
 from security.vault import EncryptedPasswordVault, VaultError, VaultLockedError
 from ui.components.widgets import RiskBadge, SentinelCard
@@ -474,24 +485,152 @@ class EducationLabScreen(BaseScreen):
     def __init__(self, navigate, notify, parent=None) -> None:
         super().__init__(ScreenId.EDUCATION_LAB, navigate, notify, parent)
 
-        modules = [
-            ("A. Wi-Fi Security Fundamentals", "Frames, beacons, BSSID/SSID, and wireless threat surface."),
-            ("B. WPA2 vs WPA3", "4-way handshake vs SAE (Dragonfly) & forward secrecy."),
-            ("C. Encryption Concepts", "RC4/TKIP deprecation vs CCMP-AES & GCMP-256."),
-            ("D. Password Strength Lab", "Local entropy calculation on user-typed test strings."),
-            ("E. Router Hardening", "Disabling WPS, updating firmware, guest network isolation."),
-            ("F. Authentication Concepts", "PSK vs 802.1X/RADIUS enterprise authentication."),
-            ("G. Network Security Risks", "Open AP risks, rogue AP indicators, downgrade risks."),
-            ("H. Simulated Scenarios", "Fictional lab networks with synthetic security configurations."),
-        ]
-        for title, desc in modules:
-            c = SentinelCard(title, desc)
-            btn = QPushButton("Explore Module")
-            btn.setObjectName("SecondaryButton")
-            btn.clicked.connect(lambda _=False, t=title: self.notify(f"Selected '{t}' — full interactive lab launches in Phase 9."))
-            c.card_layout.addWidget(btn)
-            self.body_layout.addWidget(c)
+        tabs = QTabWidget()
+        tabs.addTab(self._build_modules_tab(), "Modules A–H")
+        tabs.addTab(self._build_fictional_lab_tab(), "Fictional Wi-Fi Lab")
+        tabs.addTab(self._build_protocol_compare_tab(), "WPA2 vs WPA3 & Protocols")
+        tabs.addTab(self._build_password_lab_tab(), "Password Strength Lab")
+        self.body_layout.addWidget(tabs)
         self.finish_layout()
+
+    def _build_modules_tab(self) -> QWidget:
+        w = QWidget()
+        layout = QHBoxLayout(w)
+        self.module_list = QListWidget()
+        self.module_list.setMaximumWidth(280)
+        for mod in LEARNING_MODULES:
+            self.module_list.addItem(f"{mod.code}. {mod.title}")
+        self.module_list.currentRowChanged.connect(self._on_module_selected)
+
+        detail_card = SentinelCard("Module Lesson")
+        self.mod_title = QLabel("")
+        self.mod_title.setObjectName("SectionHeading")
+        self.mod_body = QLabel("")
+        self.mod_body.setWordWrap(True)
+        detail_card.card_layout.addWidget(self.mod_title)
+        detail_card.card_layout.addWidget(self.mod_body)
+        detail_card.card_layout.addStretch(1)
+
+        layout.addWidget(self.module_list)
+        layout.addWidget(detail_card, 1)
+        self.module_list.setCurrentRow(0)
+        return w
+
+    def _on_module_selected(self, idx: int) -> None:
+        if not (0 <= idx < len(LEARNING_MODULES)):
+            return
+        mod = LEARNING_MODULES[idx]
+        self.mod_title.setText(f"Module {mod.code}: {mod.title}")
+        concepts = "\n".join(f"• {c}" for c in mod.key_concepts)
+        self.mod_body.setText(f"{mod.summary}\n\nKey Concepts:\n{concepts}\n\nDefensive Takeaway:\n✓ {mod.defensive_takeaway}")
+
+    def _build_fictional_lab_tab(self) -> QWidget:
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        card = SentinelCard(
+            "Fictional Wi-Fi Laboratory (Synthetic Scenarios Only)",
+            "Select a fictional network, inspect simulated vulnerabilities, and apply defensive fixes.",
+        )
+        self.lab_combo = QComboBox()
+        for net in FICTIONAL_LAB_NETWORKS:
+            self.lab_combo.addItem(f"{net.ssid} ({net.protocol})", net.lab_id)
+        self.lab_combo.currentIndexChanged.connect(self._refresh_lab_scenario)
+
+        self.lab_info = QLabel("")
+        self.lab_info.setWordWrap(True)
+
+        self.chk_wpa3 = QCheckBox("Upgrade encryption to WPA3-SAE")
+        self.chk_wps = QCheckBox("Disable WPS PIN setup")
+        self.chk_pmf = QCheckBox("Enable Protected Management Frames (802.11w)")
+        self.chk_admin = QCheckBox("Rotate default router admin password")
+        for chk in (self.chk_wpa3, self.chk_wps, self.chk_pmf, self.chk_admin):
+            chk.stateChanged.connect(self._refresh_lab_scenario)
+
+        self.sim_badge = RiskBadge("Medium")
+        self.sim_result = QLabel("")
+        self.sim_result.setWordWrap(True)
+
+        card.card_layout.addWidget(self.lab_combo)
+        card.card_layout.addWidget(self.lab_info)
+        card.card_layout.addWidget(self.chk_wpa3)
+        card.card_layout.addWidget(self.chk_wps)
+        card.card_layout.addWidget(self.chk_pmf)
+        card.card_layout.addWidget(self.chk_admin)
+        card.card_layout.addWidget(self.sim_badge)
+        card.card_layout.addWidget(self.sim_result)
+        layout.addWidget(card)
+        self._refresh_lab_scenario()
+        return w
+
+    def _refresh_lab_scenario(self) -> None:
+        idx = self.lab_combo.currentIndex()
+        if not (0 <= idx < len(FICTIONAL_LAB_NETWORKS)):
+            return
+        net = FICTIONAL_LAB_NETWORKS[idx]
+        issues = ", ".join(net.issues) if net.issues else "None"
+        self.lab_info.setText(
+            f"Scenario: {net.scenario_brief}\n"
+            f"Baseline Config: {net.protocol} / {net.cipher} | Base Score: {net.base_score}/100 ({net.risk_level})\n"
+            f"Simulated Weaknesses: {issues}"
+        )
+        new_score, new_risk, notes = simulate_scenario_remediation(
+            net,
+            upgrade_to_wpa3=self.chk_wpa3.isChecked(),
+            disable_wps=self.chk_wps.isChecked(),
+            enable_pmf=self.chk_pmf.isChecked(),
+            rotate_admin_pw=self.chk_admin.isChecked(),
+        )
+        self.sim_badge.set_level(new_risk)
+        self.sim_result.setText(f"Simulated Hardened Score: {new_score}/100 ({new_risk})\n" + "\n".join(f"✓ {n}" for n in notes))
+
+    def _build_protocol_compare_tab(self) -> QWidget:
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        card = SentinelCard("Protocol Security Matrix", "Compare Wi-Fi authentication & cipher guarantees.")
+        table = QTableWidget(len(PROTOCOL_COMPARISON_MATRIX), 6)
+        table.setHorizontalHeaderLabels(
+            ["Protocol", "Authentication", "Cipher", "Forward Secrecy", "Offline Resistance", "Guidance"]
+        )
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for r, row in enumerate(PROTOCOL_COMPARISON_MATRIX):
+            vals = [row["protocol"], row["auth"], row["cipher"], row["forward_secrecy"], row["offline_resistance"], row["recommendation"]]
+            for c, val in enumerate(vals):
+                table.setItem(r, c, QTableWidgetItem(val))
+        card.card_layout.addWidget(table)
+        layout.addWidget(card)
+        return w
+
+    def _build_password_lab_tab(self) -> QWidget:
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        card = SentinelCard(
+            "Local Password-Strength Analyzer",
+            "Evaluates test passphrases locally on-device (never saved, logged, or sent over the network).",
+        )
+        self.pw_lab_input = QLineEdit()
+        self.pw_lab_input.setPlaceholderText("Type a sample passphrase to analyze entropy locally...")
+        self.pw_lab_input.textChanged.connect(self._evaluate_local_password)
+        self.pw_strength_bar = QProgressBar()
+        self.pw_strength_bar.setRange(0, 100)
+        self.pw_lab_report = QLabel("Enter a test passphrase above.")
+        self.pw_lab_report.setWordWrap(True)
+
+        card.card_layout.addWidget(self.pw_lab_input)
+        card.card_layout.addWidget(self.pw_strength_bar)
+        card.card_layout.addWidget(self.pw_lab_report)
+        layout.addWidget(card)
+        return w
+
+    def _evaluate_local_password(self, text: str) -> None:
+        rep = analyze_local_password_strength(text)
+        self.pw_strength_bar.setValue(rep.score)
+        weak_txt = "\n".join(f"⚠ {w}" for w in rep.weaknesses) if rep.weaknesses else "No structural weaknesses detected."
+        imp_txt = "\n".join(f"✓ {i}" for i in rep.improvements)
+        self.pw_lab_report.setText(
+            f"Rating: {rep.rating} ({rep.score}/100) | Length: {rep.length} | Estimated Entropy: {rep.entropy_bits} bits\n\n"
+            f"Risks:\n{weak_txt}\n\nHow to Improve:\n{imp_txt}"
+        )
 
 
 class SecurityReportsScreen(BaseScreen):

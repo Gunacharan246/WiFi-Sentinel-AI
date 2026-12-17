@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.wifisentinel.ai.core.theme.RiskBadge
 import com.wifisentinel.ai.core.theme.SentinelCard
+import com.wifisentinel.ai.domain.EducationLabEngine
 import com.wifisentinel.ai.security.BiometricAuthHelper
 import com.wifisentinel.ai.security.EncryptedPasswordVault
 import com.wifisentinel.ai.security.SecureClipboardHelper
@@ -228,15 +229,67 @@ fun PasswordVaultScreen(onNavigate: (Screen) -> Unit) {
 
 @Composable
 fun EducationLabScreen(onNavigate: (Screen) -> Unit) {
+    var selectedModuleIdx by remember { mutableStateOf(0) }
+    var selectedLabIdx by remember { mutableStateOf(1) }
+    var upgradeWpa3 by remember { mutableStateOf(false) }
+    var disableWps by remember { mutableStateOf(false) }
+    var enablePmf by remember { mutableStateOf(false) }
+    var testPassword by remember { mutableStateOf("") }
+
+    val mod = EducationLabEngine.modules[selectedModuleIdx]
+    val labNet = EducationLabEngine.fictionalNetworks[selectedLabIdx]
+    val (simScore, simRisk) = EducationLabEngine.simulateHardening(labNet, upgradeWpa3, disableWps, enablePmf)
+    val pwReport = remember(testPassword) { EducationLabEngine.analyzePasswordStrengthLocal(testPassword) }
+
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SentinelCard(
-            title = "Cybersecurity Education Lab",
-            subtitle = "8 defensive learning modules & fictional Wi-Fi sandbox (synthetic data only)."
-        ) {
-            Text("Modules: Fundamentals, WPA2 vs WPA3, Encryption, Local Password Strength, Router Hardening, Authentication, Risks, Scenarios.")
+        SentinelCard(title = "Modules A–H: ${mod.code}. ${mod.title}", subtitle = mod.summary) {
+            Text("Takeaway: ${mod.takeaway}")
+            Button(
+                onClick = { selectedModuleIdx = (selectedModuleIdx + 1) % EducationLabEngine.modules.size },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Next Module (${mod.code} → ${EducationLabEngine.modules[(selectedModuleIdx + 1) % EducationLabEngine.modules.size].code})")
+            }
+        }
+
+        SentinelCard(title = "Fictional Wi-Fi Lab: ${labNet.ssid}", subtitle = "${labNet.protocol} / ${labNet.cipher} • Base: ${labNet.baseScore}/100") {
+            Text(labNet.scenarioBrief)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = upgradeWpa3, onCheckedChange = { upgradeWpa3 = it })
+                Text("Upgrade to WPA3-SAE")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = disableWps, onCheckedChange = { disableWps = it })
+                Text("Disable WPS")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = enablePmf, onCheckedChange = { enablePmf = it })
+                Text("Enable PMF (802.11w)")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                RiskBadge(simRisk)
+                Text("Simulated Score: $simScore/100")
+            }
+            OutlinedButton(
+                onClick = { selectedLabIdx = (selectedLabIdx + 1) % EducationLabEngine.fictionalNetworks.size },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Switch Fictional Lab Network")
+            }
+        }
+
+        SentinelCard(title = "Local Password Strength Lab", subtitle = "Evaluated locally only — never transmitted") {
+            OutlinedTextField(
+                value = testPassword,
+                onValueChange = { testPassword = it },
+                label = { Text("Sample passphrase") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text("Rating: ${pwReport.rating} (${pwReport.score}/100) • Entropy: ${pwReport.entropyBits} bits")
+            pwReport.improvements.forEach { tip -> Text("✓ $tip") }
             Button(onClick = { onNavigate(Screen.Dashboard) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Return to Dashboard")
             }
