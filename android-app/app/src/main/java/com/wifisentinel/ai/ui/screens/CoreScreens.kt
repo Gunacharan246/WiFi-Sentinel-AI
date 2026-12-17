@@ -58,6 +58,29 @@ fun DashboardScreen(
             }
         }
 
+        SentinelCard(title = "Protocol Distribution", subtitle = "Breakdown of discovered networks") {
+            val totalF = total.coerceAtLeast(1).toFloat()
+            listOf(
+                "WPA3" to discoveredNetworks.count { it.protocol == SecurityProtocol.WPA3 },
+                "WPA2" to discoveredNetworks.count { it.protocol == SecurityProtocol.WPA2 },
+                "WEP" to discoveredNetworks.count { it.protocol == SecurityProtocol.WEP },
+                "Open" to openCnt
+            ).forEach { (label, cnt) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(label, modifier = Modifier.width(48.dp))
+                    LinearProgressIndicator(
+                        progress = { cnt / totalF },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("$cnt")
+                }
+            }
+        }
+
         SentinelCard(title = "Quick Modules", subtitle = "Navigate to security, vault, and learning tools") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onNavigate(Screen.AiAnalysis) }, modifier = Modifier.weight(1f)) {

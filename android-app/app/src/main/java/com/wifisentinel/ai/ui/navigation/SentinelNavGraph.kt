@@ -103,7 +103,9 @@ fun SentinelNavGraph(
             }
             composable(Screen.PasswordVault.route) { PasswordVaultScreen(navigateTo) }
             composable(Screen.EducationLab.route) { EducationLabScreen(navigateTo) }
-            composable(Screen.SecurityReports.route) { SecurityReportsScreen(navigateTo) }
+            composable(Screen.SecurityReports.route) {
+                SecurityReportsScreen(discoveredNetworks, navigateTo)
+            }
             composable(Screen.ActivityHistory.route) { ActivityHistoryScreen(navigateTo) }
             composable(Screen.UserProfile.route) { UserProfileScreen(currentUser, navigateTo) }
             composable(Screen.Settings.route) { SettingsScreen(darkTheme, onToggleTheme, navigateTo) }

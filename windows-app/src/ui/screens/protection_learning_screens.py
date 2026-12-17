@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 
+from pathlib import Path
+
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -12,6 +14,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
@@ -23,6 +26,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -35,6 +39,7 @@ from education.lab_engine import (
     analyze_local_password_strength,
     simulate_scenario_remediation,
 )
+from reports.pdf_exporter import build_windows_report_payload, export_report_pdf, render_report_text
 from security.auth_manager import AuthManager
 from security.vault import EncryptedPasswordVault, VaultError, VaultLockedError
 from ui.components.widgets import RiskBadge, SentinelCard
@@ -638,14 +643,54 @@ class SecurityReportsScreen(BaseScreen):
 
     def __init__(self, navigate, notify, parent=None) -> None:
         super().__init__(ScreenId.SECURITY_REPORTS, navigate, notify, parent)
+        self._networks: list[DiscoveredNetwork] = []
+        self._latest_payload = build_windows_report_payload([])
+
+        export_btn = QPushButton("Export PDF Report")
+        export_btn.setObjectName("PrimaryButton")
+        export_btn.clicked.connect(self._prompt_and_export_pdf)
+        self.header_actions.addWidget(export_btn)
 
         card = SentinelCard(
             "PDF Security Report Generator",
-            "Preview and export clean security assessment reports containing scan metrics, scores, risks, and AI recommendations — never passwords.",
+            "Preview and export security assessment reports (zero passwords or credentials ever included).",
         )
-        preview_btn = QPushButton("Preview Latest Summary")
-        preview_btn.setObjectName("PrimaryButton")
-        preview_btn.clicked.connect(lambda: self.notify("PDF generator & preview engine will activate in Phase 10."))
-        card.card_layout.addWidget(preview_btn)
+        self.preview_box = QTextEdit()
+        self.preview_box.setReadOnly(True)
+        self.preview_box.setMinimumHeight(340)
+
+        btn_row = QHBoxLayout()
+        refresh_btn = QPushButton("Refresh Preview from Latest Scan")
+        refresh_btn.setObjectName("SecondaryButton")
+        refresh_btn.clicked.connect(self.refresh_preview)
+        btn_row.addWidget(refresh_btn)
+
+        card.card_layout.addWidget(self.preview_box)
+        card.card_layout.addLayout(btn_row)
         self.body_layout.addWidget(card)
         self.finish_layout()
+        self.refresh_preview()
+
+    def set_scan_networks(self, networks: list[DiscoveredNetwork]) -> None:
+        self._networks = list(networks)
+        self.refresh_preview()
+
+    def refresh_preview(self) -> None:
+        self._latest_payload = build_windows_report_payload(self._networks)
+        self.preview_box.setPlainText(render_report_text(self._latest_payload))
+
+    def export_to_path(self, target_path: Path) -> Path:
+        self.refresh_preview()
+        return export_report_pdf(self._latest_payload, target_path)
+
+    def _prompt_and_export_pdf(self) -> None:
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Security Report PDF",
+            str(Path.home() / "wifi_sentinel_report.pdf"),
+            "PDF Files (*.pdf)",
+        )
+        if not selected:
+            return
+        out = self.export_to_path(Path(selected))
+        self.notify(f"Saved PDF security report to {out}")

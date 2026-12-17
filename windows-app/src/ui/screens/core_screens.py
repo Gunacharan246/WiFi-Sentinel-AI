@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from core.navigation import ScreenId
 from ui.components.widgets import (
     ErrorStateWidget,
+    ProtocolDistributionChart,
     RiskBadge,
     SecurityScoreGauge,
     SentinelCard,
@@ -104,7 +105,33 @@ class DashboardScreen(BaseScreen):
         mid_row.addWidget(posture_card, 1)
         mid_row.addWidget(rec_card, 1)
         self.body_layout.addLayout(mid_row)
+
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(16)
+        chart_card = SentinelCard("Protocol Distribution", "Live count of discovered Wi-Fi security protocols.")
+        self.protocol_chart = ProtocolDistributionChart()
+        chart_card.card_layout.addWidget(self.protocol_chart)
+
+        activity_card = SentinelCard("Recent Security Activity", "Latest scan & authentication audit summary.")
+        self.recent_activity_label = QLabel("No recent activity yet.")
+        self.recent_activity_label.setWordWrap(True)
+        hist_btn = QPushButton("View Full Activity History")
+        hist_btn.setObjectName("SecondaryButton")
+        hist_btn.clicked.connect(lambda: self.navigate(ScreenId.ACTIVITY_HISTORY))
+        activity_card.card_layout.addWidget(self.recent_activity_label)
+        activity_card.card_layout.addWidget(hist_btn)
+
+        bottom_row.addWidget(chart_card, 1)
+        bottom_row.addWidget(activity_card, 1)
+        self.body_layout.addLayout(bottom_row)
         self.finish_layout()
+
+    def set_recent_activity(self, events: list[dict[str, str]]) -> None:
+        if not events:
+            self.recent_activity_label.setText("No recent activity recorded.")
+            return
+        lines = [f"• [{e['status']}] {e['event_type']} ({e['timestamp']})" for e in events[:4]]
+        self.recent_activity_label.setText("\n".join(lines))
 
     def _trigger_scan(self) -> None:
         if self._on_scan_requested:
@@ -122,12 +149,26 @@ class DashboardScreen(BaseScreen):
         self.tile_open.value_label.setText(str(open_cnt))
         self.tile_high.value_label.setText(str(high_cnt))
 
+        proto_counts = {"WPA3": 0, "WPA2": 0, "WPA": 0, "WEP": 0, "Open": 0}
+        for net in bundle.networks:
+            if net.security_protocol in proto_counts:
+                proto_counts[net.security_protocol] += 1
+        self.protocol_chart.set_counts(proto_counts)
+
         conn = bundle.connected_ssid or "Disconnected"
         self.posture_summary.setText(f"Connected SSID: {conn}\nLatest Scan: {bundle.timestamp}")
         if total > 0:
             score = max(15, min(98, int((secure / total) * 95) - (open_cnt * 10)))
             self.gauge.set_score(score)
             self.posture_badge.set_level("Low" if score >= 80 else ("Medium" if score >= 55 else "High"))
+        recs = []
+        if open_cnt > 0:
+            recs.append(f"• {open_cnt} Open network(s) detected: avoid unencrypted traffic or enforce VPN.")
+        if high_cnt > 0:
+            recs.append(f"• {high_cnt} High/Critical risk configuration(s) found: prefer WPA3/WPA2-AES.")
+        if not recs:
+            recs.append("• Discovered networks use modern encryption; verify router firmware & strong passphrases.")
+        self.rec_label.setText("\n".join(recs))
 
 
 class WifiDiscoveryScreen(BaseScreen):

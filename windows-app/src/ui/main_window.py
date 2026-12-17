@@ -203,6 +203,7 @@ class MainWindow(QMainWindow):
         self.password_vault_screen = PasswordVaultScreen(
             self.navigate_to, self.show_toast, self.auth_manager, self.vault
         )
+        self.security_reports_screen = SecurityReportsScreen(self.navigate_to, self.show_toast)
         self.wifi_discovery_screen = WifiDiscoveryScreen(
             self.navigate_to,
             self.show_toast,
@@ -226,7 +227,7 @@ class MainWindow(QMainWindow):
             ScreenId.CONNECTION_MANAGER: self.connection_manager_screen,
             ScreenId.PASSWORD_VAULT: self.password_vault_screen,
             ScreenId.EDUCATION_LAB: EducationLabScreen(self.navigate_to, self.show_toast),
-            ScreenId.SECURITY_REPORTS: SecurityReportsScreen(self.navigate_to, self.show_toast),
+            ScreenId.SECURITY_REPORTS: self.security_reports_screen,
             ScreenId.ACTIVITY_HISTORY: self.activity_screen,
             ScreenId.USER_PROFILE: self.profile_screen,
             ScreenId.SETTINGS: SettingsScreen(
@@ -241,6 +242,7 @@ class MainWindow(QMainWindow):
     def _on_authenticated(self, username: str) -> None:
         self.profile_screen.set_username(username)
         self.activity_screen.refresh_events()
+        self.dashboard_screen.set_recent_activity(self.auth_manager.activity_log)
 
     def _prepare_connection(self, net) -> None:
         self.connection_manager_screen.set_discovered_networks(
@@ -249,8 +251,10 @@ class MainWindow(QMainWindow):
 
     def _handle_scan_completed(self, bundle) -> None:
         self.dashboard_screen.update_from_scan(bundle)
+        self.dashboard_screen.set_recent_activity(self.auth_manager.activity_log)
         self.ai_analysis_screen.update_comparison(bundle.networks)
         self.connection_manager_screen.set_discovered_networks(bundle.networks)
+        self.security_reports_screen.set_scan_networks(bundle.networks)
 
     def trigger_wifi_scan(self) -> None:
         bundle = self.wifi_discovery_screen.run_scan()

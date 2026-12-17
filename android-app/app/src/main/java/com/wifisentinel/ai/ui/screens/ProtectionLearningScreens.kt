@@ -14,6 +14,7 @@ import androidx.fragment.app.FragmentActivity
 import com.wifisentinel.ai.core.theme.RiskBadge
 import com.wifisentinel.ai.core.theme.SentinelCard
 import com.wifisentinel.ai.domain.EducationLabEngine
+import com.wifisentinel.ai.domain.PdfReportGenerator
 import com.wifisentinel.ai.security.BiometricAuthHelper
 import com.wifisentinel.ai.security.EncryptedPasswordVault
 import com.wifisentinel.ai.security.SecureClipboardHelper
@@ -298,7 +299,14 @@ fun EducationLabScreen(onNavigate: (Screen) -> Unit) {
 }
 
 @Composable
-fun SecurityReportsScreen(onNavigate: (Screen) -> Unit) {
+fun SecurityReportsScreen(
+    discoveredNetworks: List<DiscoveredNetwork> = emptyList(),
+    onNavigate: (Screen) -> Unit
+) {
+    val context = LocalContext.current
+    val report = remember(discoveredNetworks) { PdfReportGenerator.buildReport(discoveredNetworks) }
+    var exportMessage by remember { mutableStateOf<String?>(null) }
+
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -307,7 +315,19 @@ fun SecurityReportsScreen(onNavigate: (Screen) -> Unit) {
             title = "Security Reports (PDF)",
             subtitle = "Preview and export assessment summaries. Never contains passwords or credentials."
         ) {
-            Button(onClick = { onNavigate(Screen.ActivityHistory) }, modifier = Modifier.fillMaxWidth()) {
+            RiskBadge(report.riskClassification)
+            Text(report.previewText, style = MaterialTheme.typography.bodyMedium)
+            exportMessage?.let { Text(it) }
+            Button(
+                onClick = {
+                    val file = PdfReportGenerator.exportPdf(context, report)
+                    exportMessage = "Exported PDF to ${file.name}"
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Export PDF Report")
+            }
+            OutlinedButton(onClick = { onNavigate(Screen.ActivityHistory) }, modifier = Modifier.fillMaxWidth()) {
                 Text("View Audit History")
             }
         }

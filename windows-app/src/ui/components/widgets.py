@@ -197,3 +197,51 @@ class ToastBanner(QFrame):
         self.message_label.setText(text)
         self.show()
         self._timer.start(duration_ms)
+
+
+class ProtocolDistributionChart(QWidget):
+    """Custom-painted interactive horizontal bar chart for discovered Wi-Fi protocols."""
+
+    COLORS = {
+        "WPA3": "#10B981",
+        "WPA2": "#06B6D4",
+        "WPA": "#F59E0B",
+        "WEP": "#F97316",
+        "Open": "#EF4444",
+    }
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._counts: dict[str, int] = {"WPA3": 0, "WPA2": 0, "WPA": 0, "WEP": 0, "Open": 0}
+        self.setMinimumHeight(165)
+
+    def set_counts(self, counts: dict[str, int]) -> None:
+        for k in self._counts:
+            self._counts[k] = max(0, int(counts.get(k, 0)))
+        self.update()
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        max_val = max(1, max(self._counts.values()))
+        row_h = max(24, (self.height() - 16) // len(self._counts))
+        bar_area_x = 76
+        bar_max_w = max(40, self.width() - bar_area_x - 46)
+
+        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+        for idx, (proto, cnt) in enumerate(self._counts.items()):
+            y = 10 + idx * row_h
+            painter.setPen(QColor("#94A3B8"))
+            painter.drawText(QRectF(4, y, 64, row_h - 4), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, proto)
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#14223D"))
+            painter.drawRoundedRect(QRectF(bar_area_x, y + 4, bar_max_w, row_h - 10), 5, 5)
+
+            fill_w = (cnt / max_val) * bar_max_w if cnt > 0 else 0
+            if fill_w > 0:
+                painter.setBrush(QColor(self.COLORS.get(proto, "#2563EB")))
+                painter.drawRoundedRect(QRectF(bar_area_x, y + 4, max(8.0, fill_w), row_h - 10), 5, 5)
+
+            painter.setPen(QColor("#F1F5F9") if self.palette().window().color().lightness() < 128 else QColor("#0F172A"))
+            painter.drawText(QRectF(bar_area_x + bar_max_w + 8, y, 36, row_h - 4), Qt.AlignmentFlag.AlignVCenter, str(cnt))
