@@ -194,10 +194,12 @@ class MainWindow(QMainWindow):
         )
         self.network_details_screen = NetworkDetailsScreen(self.navigate_to, self.show_toast)
         self.ai_analysis_screen = AiAnalysisScreen(self.navigate_to, self.show_toast)
+        self.connection_manager_screen = ConnectionManagerScreen(self.navigate_to, self.show_toast)
         self.wifi_discovery_screen = WifiDiscoveryScreen(
             self.navigate_to,
             self.show_toast,
             on_network_selected=self.network_details_screen.display_network,
+            on_connect_selected=self._prepare_connection,
             on_scan_completed=self._handle_scan_completed,
         )
         screens: dict[ScreenId, QWidget] = {
@@ -213,7 +215,7 @@ class MainWindow(QMainWindow):
             ScreenId.WIFI_DISCOVERY: self.wifi_discovery_screen,
             ScreenId.NETWORK_DETAILS: self.network_details_screen,
             ScreenId.AI_ANALYSIS: self.ai_analysis_screen,
-            ScreenId.CONNECTION_MANAGER: ConnectionManagerScreen(self.navigate_to, self.show_toast),
+            ScreenId.CONNECTION_MANAGER: self.connection_manager_screen,
             ScreenId.PASSWORD_VAULT: PasswordVaultScreen(self.navigate_to, self.show_toast),
             ScreenId.EDUCATION_LAB: EducationLabScreen(self.navigate_to, self.show_toast),
             ScreenId.SECURITY_REPORTS: SecurityReportsScreen(self.navigate_to, self.show_toast),
@@ -232,9 +234,15 @@ class MainWindow(QMainWindow):
         self.profile_screen.set_username(username)
         self.activity_screen.refresh_events()
 
+    def _prepare_connection(self, net) -> None:
+        self.connection_manager_screen.set_discovered_networks(
+            self.wifi_discovery_screen._all_networks, selected_ssid=net.ssid
+        )
+
     def _handle_scan_completed(self, bundle) -> None:
         self.dashboard_screen.update_from_scan(bundle)
         self.ai_analysis_screen.update_comparison(bundle.networks)
+        self.connection_manager_screen.set_discovered_networks(bundle.networks)
 
     def trigger_wifi_scan(self) -> None:
         bundle = self.wifi_discovery_screen.run_scan()

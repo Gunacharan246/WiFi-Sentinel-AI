@@ -5,27 +5,98 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.wifisentinel.ai.core.theme.RiskBadge
 import com.wifisentinel.ai.core.theme.SentinelCard
 import com.wifisentinel.ai.ui.navigation.Screen
+import com.wifisentinel.ai.wifi.AuthorizedNetworkRecord
+import com.wifisentinel.ai.wifi.DiscoveredNetwork
+import com.wifisentinel.ai.wifi.WifiConnectionManager
 
 @Composable
-fun ConnectionManagerScreen(onNavigate: (Screen) -> Unit) {
+fun ConnectionManagerScreen(
+    discoveredNetworks: List<DiscoveredNetwork> = emptyList(),
+    onNavigate: (Screen) -> Unit
+) {
+    val context = LocalContext.current
+    var selected by remember(discoveredNetworks) { mutableStateOf(discoveredNetworks.firstOrNull()) }
+    var passphrase by remember { mutableStateOf("") }
+    var userConfirmed by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("Status: Ready") }
+    val authorized = remember { mutableStateListOf<AuthorizedNetworkRecord>() }
+
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SentinelCard(
             title = "Authorized Connection Manager",
-            subtitle = "Uses Android WifiNetworkSpecifier with explicit user confirmation."
+            subtitle = statusText
         ) {
-            Button(onClick = { onNavigate(Screen.WifiDiscovery) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Selected Network: ${selected?.ssid ?: "None (Scan in Wi-Fi Discovery)"}")
+            OutlinedTextField(
+                value = passphrase,
+                onValueChange = { passphrase = it },
+                label = { Text("Authorized Passphrase") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = userConfirmed, onCheckedChange = { userConfirmed = it })
+                Text("I confirm I am authorized to connect to this network.")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val target = selected
+                        if (target == null) {
+                            statusText = "Scan and select a discovered network first."
+                        } else {
+                            val res = WifiConnectionManager.connect(
+                                context, target, passphrase, userConfirmed
+                            ) { updated -> statusText = "${updated.status}: ${updated.message}" }
+                            statusText = "${res.status}: ${res.message}"
+                            if (res.accepted) {
+                                authorized.add(AuthorizedNetworkRecord(target.ssid, target.protocol, System.currentTimeMillis()))
+                                passphrase = ""
+                                userConfirmed = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Connect")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val res = WifiConnectionManager.disconnect(context)
+                        statusText = "${res.status}: ${res.message}"
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Disconnect")
+                }
+            }
+            OutlinedButton(onClick = { onNavigate(Screen.WifiDiscovery) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Choose Discovered Network")
             }
-            OutlinedButton(onClick = { onNavigate(Screen.PasswordVault) }, modifier = Modifier.fillMaxWidth()) {
-                Text("Manage Encrypted Vault")
+        }
+
+        SentinelCard(title = "Authorized Networks", subtitle = "Session metadata only (zero plaintext stored)") {
+            if (authorized.isEmpty()) {
+                Text("No session connections authorized yet.")
+            } else {
+                authorized.forEach { rec ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("${rec.ssid} (${rec.protocol.displayName})")
+                        TextButton(onClick = { authorized.remove(rec) }) { Text("Remove") }
+                    }
+                }
             }
         }
     }

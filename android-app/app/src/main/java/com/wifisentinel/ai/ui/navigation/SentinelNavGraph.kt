@@ -98,7 +98,9 @@ fun SentinelNavGraph(
             }
             composable(Screen.NetworkDetails.route) { NetworkDetailsScreen(selectedNetwork, navigateTo) }
             composable(Screen.AiAnalysis.route) { AiAnalysisScreen(navigateTo) }
-            composable(Screen.ConnectionManager.route) { ConnectionManagerScreen(navigateTo) }
+            composable(Screen.ConnectionManager.route) {
+                ConnectionManagerScreen(discoveredNetworks, navigateTo)
+            }
             composable(Screen.PasswordVault.route) { PasswordVaultScreen(navigateTo) }
             composable(Screen.EducationLab.route) { EducationLabScreen(navigateTo) }
             composable(Screen.SecurityReports.route) { SecurityReportsScreen(navigateTo) }

@@ -139,12 +139,14 @@ class WifiDiscoveryScreen(BaseScreen):
         notify,
         scanner: WindowsWifiScanner | None = None,
         on_network_selected: Callable[[DiscoveredNetwork], None] | None = None,
+        on_connect_selected: Callable[[DiscoveredNetwork], None] | None = None,
         on_scan_completed: Callable[[ScanResultBundle], None] | None = None,
         parent=None,
     ) -> None:
         super().__init__(ScreenId.WIFI_DISCOVERY, navigate, notify, parent)
         self.scanner = scanner or WindowsWifiScanner()
         self._on_network_selected = on_network_selected
+        self._on_connect_selected = on_connect_selected
         self._on_scan_completed = on_scan_completed
         self._all_networks: list[DiscoveredNetwork] = []
         self._visible_networks: list[DiscoveredNetwork] = []
@@ -207,7 +209,7 @@ class WifiDiscoveryScreen(BaseScreen):
 
         connect_btn = QPushButton("Connect (Authorized)")
         connect_btn.setObjectName("SecondaryButton")
-        connect_btn.clicked.connect(lambda: self.navigate(ScreenId.CONNECTION_MANAGER))
+        connect_btn.clicked.connect(self._connect_selected)
         action_row.addWidget(inspect_btn)
         action_row.addWidget(connect_btn)
         list_card.card_layout.addLayout(action_row)
@@ -275,6 +277,16 @@ class WifiDiscoveryScreen(BaseScreen):
             self.navigate(ScreenId.NETWORK_DETAILS)
         else:
             self.notify("Run a scan and select a network first.")
+
+    def _connect_selected(self) -> None:
+        row = self.table.currentRow()
+        if row < 0 and self._visible_networks:
+            row = 0
+        if 0 <= row < len(self._visible_networks):
+            selected = self._visible_networks[row]
+            if self._on_connect_selected:
+                self._on_connect_selected(selected)
+        self.navigate(ScreenId.CONNECTION_MANAGER)
 
 
 class NetworkDetailsScreen(BaseScreen):
