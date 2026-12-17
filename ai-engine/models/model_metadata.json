@@ -1,0 +1,25 @@
+{
+  "engine": "pure-python-rf (native sklearn/numpy .pyd blocked by host Application Control)",
+  "feature_columns": [
+    "protocol_code",
+    "cipher_ccmp",
+    "cipher_tkip",
+    "cipher_none",
+    "band_ghz",
+    "channel",
+    "signal_dbm",
+    "is_hidden",
+    "wps_advertised",
+    "pmf_enabled",
+    "beacon_interval_ms"
+  ],
+  "classes": [
+    "Critical",
+    "High",
+    "Low",
+    "Medium"
+  ],
+  "train_samples": 1920,
+  "test_samples": 480,
+  "dataset": "synthetic_wifi_telemetry.csv (100% synthetic, zero real credentials)"
+}

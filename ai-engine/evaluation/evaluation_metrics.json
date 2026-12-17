@@ -1,0 +1,42 @@
+{
+  "accuracy": 0.925,
+  "precision_weighted": 0.9256,
+  "recall_weighted": 0.925,
+  "f1_weighted": 0.9251,
+  "labels": [
+    "Low",
+    "Medium",
+    "High",
+    "Critical"
+  ],
+  "confusion_matrix": [
+    [
+      191,
+      10,
+      0,
+      0
+    ],
+    [
+      16,
+      77,
+      0,
+      0
+    ],
+    [
+      0,
+      5,
+      64,
+      0
+    ],
+    [
+      0,
+      0,
+      5,
+      112
+    ]
+  ],
+  "engine": "pure-python-rf (native sklearn/numpy .pyd blocked by host Application Control)",
+  "score_mae": 2.2037,
+  "anomaly_f1": 1.0,
+  "confusion_matrix_image": "C:\\Users\\gunac\\OneDrive\\Desktop\\HTML\\Project 3\\ai-engine\\evaluation\\confusion_matrix.png"
+}

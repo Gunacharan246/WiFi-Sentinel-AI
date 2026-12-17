@@ -27,6 +27,7 @@ from ui.components.widgets import (
     StatTile,
 )
 from ui.screens.base_screen import BaseScreen
+from wifi.ai_bridge import WindowsAiBridge
 from wifi.analyzer import NetworkSecurityReport, analyze_network, compare_discovered_networks
 from wifi.models import DiscoveredNetwork, ScanResultBundle
 from wifi.scanner import WindowsWifiScanner, filter_and_sort_networks
@@ -345,6 +346,7 @@ class AiAnalysisScreen(BaseScreen):
 
     def __init__(self, navigate, notify, parent=None) -> None:
         super().__init__(ScreenId.AI_ANALYSIS, navigate, notify, parent)
+        self.ai_bridge = WindowsAiBridge()
 
         report_btn = QPushButton("Export Analysis to PDF")
         report_btn.setObjectName("PrimaryButton")
@@ -356,23 +358,23 @@ class AiAnalysisScreen(BaseScreen):
             "Trained exclusively on documented synthetic telemetry. Advisory risk assessment only — never guarantees total network safety.",
         )
         gauge_row = QHBoxLayout()
-        self.ai_gauge = SecurityScoreGauge(78, "AVG SCORE")
+        self.ai_gauge = SecurityScoreGauge(78, "AI SCORE")
         gauge_row.addWidget(self.ai_gauge)
-        notes = QLabel(
-            "Analysis Capabilities:\n"
-            "• Rule-Based + ML Configuration Risk Classification (Low / Medium / High / Critical)\n"
-            "• Synthetic Anomaly Detection (Phase 6)\n"
+        self.ai_summary_label = QLabel(
+            f"Model Engine: {self.ai_bridge.predictor._engine_name}\n"
+            "• Configuration Risk Classification (Low / Medium / High / Critical)\n"
+            "• Synthetic Anomaly Detection & Feature Explanation\n"
             "• Side-by-Side Network Security Comparison"
         )
-        notes.setWordWrap(True)
-        gauge_row.addWidget(notes, 1)
+        self.ai_summary_label.setWordWrap(True)
+        gauge_row.addWidget(self.ai_summary_label, 1)
         card.card_layout.addLayout(gauge_row)
         self.body_layout.addWidget(card)
 
-        comp_card = SentinelCard("Network Security Comparison", "Ranked side-by-side comparison of discovered networks.")
-        self.comparison_table = QTableWidget(0, 5)
+        comp_card = SentinelCard("AI Assessment & Network Comparison", "ML risk prediction and ranked comparison across discovered networks.")
+        self.comparison_table = QTableWidget(0, 6)
         self.comparison_table.setHorizontalHeaderLabels(
-            ["Rank", "SSID", "Protocol", "Score (0-100)", "Risk Level"]
+            ["Rank", "SSID", "Protocol", "AI Score", "AI Risk", "Anomaly"]
         )
         self.comparison_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.comparison_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -382,12 +384,29 @@ class AiAnalysisScreen(BaseScreen):
         self.finish_layout()
 
     def update_comparison(self, networks: list[DiscoveredNetwork]) -> None:
-        ranked = compare_discovered_networks(networks)
-        self.comparison_table.setRowCount(len(ranked))
-        if ranked:
-            avg = int(sum(r.security_score for r in ranked) / len(ranked))
+        assessments = [self.ai_bridge.assess_network(n) for n in networks]
+        assessments.sort(key=lambda a: a.predicted_security_score, reverse=True)
+        self.comparison_table.setRowCount(len(assessments))
+        if assessments:
+            avg = int(sum(a.predicted_security_score for a in assessments) / len(assessments))
             self.ai_gauge.set_score(avg)
-        for idx, rep in enumerate(ranked):
-            vals = [f"#{idx + 1}", rep.ssid, rep.protocol, str(rep.security_score), rep.risk_level]
+            top = assessments[0]
+            self.ai_summary_label.setText(
+                f"Model Engine: {top.model_backend}\n"
+                f"Top Network: {top.ssid} ({top.predicted_risk_level}, {top.risk_confidence:.0%} confidence)\n"
+                f"Explanation: {top.risk_explanation}\n"
+                f"Notice: {top.disclaimer}"
+            )
+        for idx, (net, ass) in enumerate(
+            sorted(zip(networks, [self.ai_bridge.assess_network(n) for n in networks]), key=lambda p: p[1].predicted_security_score, reverse=True)
+        ):
+            vals = [
+                f"#{idx + 1}",
+                net.ssid,
+                net.security_protocol,
+                str(ass.predicted_security_score),
+                f"{ass.predicted_risk_level} ({ass.risk_confidence:.0%})",
+                "Anomaly" if ass.is_anomaly else "Normal",
+            ]
             for col, val in enumerate(vals):
                 self.comparison_table.setItem(idx, col, QTableWidgetItem(val))
