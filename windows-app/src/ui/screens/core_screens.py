@@ -232,6 +232,7 @@ class WifiDiscoveryScreen(BaseScreen):
         list_card.card_layout.addWidget(self.status_label)
 
         self.table = QTableWidget(0, 8)
+        self.table.verticalHeader().setVisible(False)
         self.table.setHorizontalHeaderLabels(
             ["SSID", "BSSID", "Signal", "Freq / Band", "Channel", "Protocol", "Status", "Timestamp"]
         )
@@ -426,6 +427,7 @@ class AiAnalysisScreen(BaseScreen):
 
         comp_card = SentinelCard("AI Assessment & Network Comparison", "ML risk prediction and ranked comparison across discovered networks.")
         self.comparison_table = QTableWidget(0, 6)
+        self.comparison_table.verticalHeader().setVisible(False)
         self.comparison_table.setHorizontalHeaderLabels(
             ["Rank", "SSID", "Protocol", "AI Score", "AI Risk", "Anomaly"]
         )

@@ -103,7 +103,7 @@ class SecurityScoreGauge(QWidget):
         span_angle = int(-(self._score / 100.0) * 360 * 16)
         painter.drawArc(rect, 90 * 16, span_angle)
 
-        painter.setPen(QColor("#F1F5F9") if self.palette().window().color().lightness() < 128 else QColor("#0F172A"))
+        painter.setPen(self._score_color())
         painter.setFont(QFont("Segoe UI", 24, QFont.Weight.Bold))
         painter.drawText(rect.adjusted(0, -10, 0, 0), Qt.AlignmentFlag.AlignCenter, str(self._score))
 
@@ -243,5 +243,5 @@ class ProtocolDistributionChart(QWidget):
                 painter.setBrush(QColor(self.COLORS.get(proto, "#2563EB")))
                 painter.drawRoundedRect(QRectF(bar_area_x, y + 4, max(8.0, fill_w), row_h - 10), 5, 5)
 
-            painter.setPen(QColor("#F1F5F9") if self.palette().window().color().lightness() < 128 else QColor("#0F172A"))
+            painter.setPen(QColor("#06B6D4"))
             painter.drawText(QRectF(bar_area_x + bar_max_w + 8, y, 36, row_h - 4), Qt.AlignmentFlag.AlignVCenter, str(cnt))

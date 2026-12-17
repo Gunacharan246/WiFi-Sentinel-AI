@@ -282,4 +282,59 @@ def build_stylesheet(mode: ThemeMode = "dark") -> str:
         background-color: {p.accent};
         border-radius: 5px;
     }}
+    QTableWidget, QListWidget {{
+        background-color: {p.surface};
+        alternate-background-color: {p.surface_elevated};
+        color: {p.text_primary};
+        border: 1px solid {p.border};
+        border-radius: 10px;
+        gridline-color: {p.border_subtle};
+    }}
+    QTableWidget::item:selected, QListWidget::item:selected {{
+        background-color: {p.primary};
+        color: {p.on_primary};
+    }}
+    QHeaderView::section, QTableCornerButton::section {{
+        background-color: {p.surface_highlight};
+        color: {p.text_primary};
+        border: none;
+        border-bottom: 1px solid {p.border};
+        padding: 8px;
+        font-weight: 600;
+    }}
+    QTabWidget::pane {{
+        border: 1px solid {p.border};
+        border-radius: 10px;
+        background-color: {p.surface};
+        padding: 8px;
+    }}
+    QTabBar::tab {{
+        background-color: {p.surface};
+        color: {p.text_secondary};
+        border: 1px solid {p.border};
+        border-bottom: none;
+        border-top-left-radius: 8px;
+        border-top-right-radius: 8px;
+        padding: 8px 16px;
+        margin-right: 4px;
+    }}
+    QTabBar::tab:selected {{
+        background-color: {p.surface_highlight};
+        color: {p.accent};
+        font-weight: 600;
+    }}
+    QCheckBox {{
+        color: {p.text_primary};
+        spacing: 8px;
+    }}
+    QScrollBar:vertical {{
+        background: {p.background};
+        width: 10px;
+        border-radius: 5px;
+    }}
+    QScrollBar::handle:vertical {{
+        background: {p.border};
+        border-radius: 5px;
+        min-height: 24px;
+    }}
     """
